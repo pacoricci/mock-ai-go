@@ -8,7 +8,7 @@
   "request": {
     "model": "mock-chat-model",
     "prompt": "benchmark smoke test",
-    "max_completion_tokens": 4096,
+    "max_completion_tokens": 8,
     "seed": 42,
     "include_usage": true
   },

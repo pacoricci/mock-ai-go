@@ -3,7 +3,7 @@ package docs
 
 import (
 	_ "embed"
-	"html/template"
+	"io"
 	"net/http"
 )
 
@@ -32,8 +32,6 @@ const swaggerUIPage = `<!doctype html>
 </body>
 </html>`
 
-var swaggerUITemplate = template.Must(template.New("swagger-ui").Parse(swaggerUIPage))
-
 // NewHandler constructs an HTTP handler for the API documentation routes.
 func NewHandler() http.Handler {
 	mux := http.NewServeMux()
@@ -45,9 +43,7 @@ func NewHandler() http.Handler {
 
 func serveSwaggerUI(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := swaggerUITemplate.Execute(w, nil); err != nil {
-		return
-	}
+	_, _ = io.WriteString(w, swaggerUIPage)
 }
 
 func serveOpenAPISpec(w http.ResponseWriter, _ *http.Request) {

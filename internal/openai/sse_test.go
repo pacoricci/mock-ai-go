@@ -161,13 +161,15 @@ func TestStreamingEscapesJSONContent(t *testing.T) {
 	t.Parallel()
 
 	want := "quote \" line\n snowman ☃"
+	modelID := "mock-chat\x1bmodel"
 	chatModel := &testChatModel{
-		info:         testModelInfo(),
 		streamChunks: []chat.Chunk{{Delta: []byte(want)}},
 		streamUsage:  chat.Usage{CompletionTokens: 1, TotalTokens: 1},
 	}
+	chatModel.info = testModelInfo()
+	chatModel.info.ID = modelID
 	handler := newTestHandler(t, chatModel)
-	body := `{"model":"mock-chat-model","messages":[{"role":"user","content":"Hello"}],"stream":true}`
+	body := `{"model":"mock-chat\u001bmodel","messages":[{"role":"user","content":"Hello"}],"stream":true}`
 	recorder := httptest.NewRecorder()
 
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)))
@@ -176,6 +178,9 @@ func TestStreamingEscapesJSONContent(t *testing.T) {
 	var chunk chatCompletionStreamChunk
 	if err := json.Unmarshal([]byte(events[1]), &chunk); err != nil {
 		t.Fatalf("decode content event: %v; event = %s", err, events[1])
+	}
+	if chunk.Model != modelID {
+		t.Fatalf("streamed model ID = %q, want %q", chunk.Model, modelID)
 	}
 	if chunk.Choices[0].Delta.Content == nil || *chunk.Choices[0].Delta.Content != want {
 		t.Fatalf("streamed content = %#v, want %q", chunk.Choices[0].Delta.Content, want)

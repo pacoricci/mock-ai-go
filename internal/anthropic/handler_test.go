@@ -109,6 +109,7 @@ func TestInvalidRequests(t *testing.T) {
 		code int
 	}{
 		{"invalid JSON", `{`, 400},
+		{"invalid UTF-8", strings.Replace(basicRequest(""), "世界", "\xff", 1), 400},
 		{"multiple values", basicRequest("") + `{}`, 400},
 		{"null body", `null`, 400},
 		{"missing budget", `{"model":"mock","messages":[{"role":"user","content":"hi"}]}`, 400},
@@ -192,7 +193,59 @@ func TestHeadersAndRouting(t *testing.T) {
 	}
 }
 
+func TestAmbiguousVersionAndBetaHeaders(t *testing.T) {
+	handler := newHandler(t, newModel(t))
+	for name, headers := range map[string]http.Header{
+		"duplicate versions":  {"Anthropic-Version": {"2023-06-01", "2023-06-01"}},
+		"second beta present": {"Anthropic-Version": {"2023-06-01"}, "Anthropic-Beta": {"", "structured-outputs-2025-11-13"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(basicRequest("")))
+			request.Header = headers
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", recorder.Code, recorder.Body.String())
+			}
+		})
+	}
+}
+
 const tools = `,"tools":[{"name":"weather","input_schema":{"type":"object","properties":{"city":{"type":"string","enum":["München 世界"]}},"required":["city"]}},{"name":"clock","input_schema":{"type":"object","properties":{"zone":{"type":"string"}}}}]`
+
+func TestToolInputPreservesLargeNumber(t *testing.T) {
+	handler := newHandler(t, newModel(t))
+	body := basicRequest(`,"tools":[{"name":"lookup","input_schema":{"type":"object","properties":{"event_id":{"type":"integer","const":9223372036854775807}},"required":["event_id"]}}],"tool_choice":{"type":"tool","name":"lookup"}`)
+	const want = `{"event_id":9223372036854775807}`
+	response := decodeResponse(t, perform(handler, body))
+	if len(response.Content) != 1 || string(response.Content[0].Input) != want {
+		t.Fatalf("expected exact numeric tool input, got %+v", response.Content)
+	}
+
+	stream := perform(handler, strings.TrimSuffix(body, "}")+`,"stream":true}`)
+	if stream.Code != http.StatusOK {
+		t.Fatalf("stream response = %d %s", stream.Code, stream.Body.String())
+	}
+	var input strings.Builder
+	for line := range strings.SplitSeq(stream.Body.String(), "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok {
+			continue
+		}
+		var event struct {
+			Delta struct {
+				PartialJSON string `json:"partial_json"`
+			} `json:"delta"`
+		}
+		if err := json.Unmarshal([]byte(data), &event); err != nil {
+			t.Fatal(err)
+		}
+		input.WriteString(event.Delta.PartialJSON)
+	}
+	if input.String() != want {
+		t.Fatalf("streamed input = %s, want %s", input.String(), want)
+	}
+}
 
 func TestToolSelectionAndBudget(t *testing.T) {
 	handler := newHandler(t, newModel(t))
@@ -252,6 +305,16 @@ func TestToolHistoryValidation(t *testing.T) {
 	}
 }
 
+func TestToolHistoryPreservesLargeNumber(t *testing.T) {
+	handler := newHandler(t, newModel(t))
+	body := `{"model":"mock","max_tokens":32,"messages":[{"role":"user","content":"Check this event"},{"role":"assistant","content":[{"type":"tool_use","id":"toolu_history","name":"lookup","input":{"event_id":9223372036854775807}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_history","content":"Available"}]}]}`
+	first := decodeResponse(t, perform(handler, body))
+	second := decodeResponse(t, perform(handler, strings.Replace(body, "9223372036854775807", "9223372036854775806", 1)))
+	if reflect.DeepEqual(first.Content, second.Content) {
+		t.Fatal("histories with distinct event IDs produced identical deterministic content")
+	}
+}
+
 type controlledModel struct {
 	chat.Model
 	failAfterChunk bool
@@ -308,5 +371,41 @@ func TestStreamFailures(t *testing.T) {
 		} else if recorder.Code != 500 || strings.Contains(body, "event:") {
 			t.Fatalf("early failure = %d %s", recorder.Code, body)
 		}
+	}
+}
+
+type lateCancelModel struct {
+	chat.Model
+	cancel context.CancelFunc
+}
+
+func (model *lateCancelModel) Stream(ctx context.Context, request chat.Request, emit chat.Emit) (chat.Usage, error) {
+	defer model.cancel()
+	return model.Model.Stream(ctx, request, emit)
+}
+
+func (model *lateCancelModel) StreamTools(ctx context.Context, request chat.Request, plan chat.ToolPlan, emit chat.ToolEmit) error {
+	defer model.cancel()
+	return model.Model.StreamTools(ctx, request, plan, emit)
+}
+
+func TestCancellationBeforeTerminalEvents(t *testing.T) {
+	for name, extra := range map[string]string{"text": "", "tools": tools + `,"tool_choice":{"type":"tool","name":"weather"}`} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			handler := newHandler(t, &lateCancelModel{Model: newModel(t), cancel: cancel})
+			request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages", strings.NewReader(basicRequest(extra+`,"stream":true`)))
+			request.Header.Set("anthropic-version", "2023-06-01")
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+			body := recorder.Body.String()
+			if recorder.Code != http.StatusOK || !strings.Contains(body, "event: content_block_delta\n") {
+				t.Fatalf("stream did not start: %d %s", recorder.Code, body)
+			}
+			if strings.Contains(body, "event: message_delta\n") || strings.Contains(body, "event: message_stop\n") || strings.Contains(body, "event: error\n") {
+				t.Fatalf("stream emitted terminal events after cancellation: %s", body)
+			}
+		})
 	}
 }

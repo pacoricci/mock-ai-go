@@ -20,16 +20,18 @@ curl http://localhost:8080/v1/embeddings \
 | `user` | String or null; ignored. |
 
 Token arrays, mixed arrays, null items, and unknown fields (including `seed` and
-`stream`) return 400. Responses are JSON and unpaced. Errors use the OpenAI
-envelope: `model_not_found` for lookup, `invalid_value` for parameter validation.
-Malformed/oversized bodies return 400; wrong methods return 405.
+`stream`) return 400. Embeddings responses are JSON and unpaced. Request errors
+use the OpenAI envelope with `model_not_found` for lookup failures and
+`invalid_value` for parameter validation. Unknown fields and incorrect parameter
+types are checked in alphabetical order. Malformed or oversized bodies return
+400. Unsupported methods receive a plain HTTP 405 response.
 
 ## Bounds
 
 [Configuration](configuration.md) defines the model and maximum dimensions.
-Empty settings use defaults; whitespace-only IDs or dimensions outside 1–4096
-fail startup. Programmatic `config.Config` also accepts empty ID/zero dimensions
-for defaults.
+Empty settings use defaults. IDs must be valid UTF-8 and contain at least one
+non-whitespace character. Dimensions outside 1–4096 fail startup. Programmatic
+`config.Config` also accepts an empty ID and zero dimensions for defaults.
 
 | Per-request limit | Value |
 | --- | --- |

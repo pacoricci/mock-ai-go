@@ -69,7 +69,7 @@ func TestCreateResponse(t *testing.T) {
 	if response.Model != "mock-chat-model" || response.Instructions == nil || *response.Instructions != "Follow instructions." {
 		t.Fatalf("response metadata = %#v", response)
 	}
-	if len(response.Output) != 1 || response.Output[0].ID != "msg-mock-1" {
+	if len(response.Output) != 1 || !strings.HasPrefix(response.Output[0].ID, "msg-mock-") {
 		t.Fatalf("response output = %#v", response.Output)
 	}
 	message := response.Output[0]
@@ -112,6 +112,21 @@ func TestCreateResponse(t *testing.T) {
 	}
 	if chatModel.request.MaxCompletionTokens != 16 {
 		t.Fatalf("domain max completion tokens = %d, want 16", chatModel.request.MaxCompletionTokens)
+	}
+}
+
+func TestResponseMessageIDsDifferAcrossHandlers(t *testing.T) {
+	t.Parallel()
+
+	firstHandler := newTestHandler(t, newContinuationTestModel(t, "mock-chat-model"))
+	secondHandler := newTestHandler(t, newContinuationTestModel(t, "mock-chat-model"))
+	first := createTestResponse(t, firstHandler, `{"model":"mock-chat-model","input":"Hello"}`)
+	second := streamCompletedResponse(t, secondHandler, `{"model":"mock-chat-model","input":"Hello","stream":true}`)
+	if len(first.Output) != 1 || len(second.Output) != 1 {
+		t.Fatalf("expected one output in each response, got %#v and %#v", first.Output, second.Output)
+	}
+	if first.Output[0].ID == second.Output[0].ID {
+		t.Fatalf("message ID %q reused across handlers", first.Output[0].ID)
 	}
 }
 

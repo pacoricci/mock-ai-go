@@ -57,7 +57,7 @@ func BenchmarkSSEEncoder32Chunks(b *testing.B) {
 				b.Fatal(err)
 			}
 		}
-		if err := encoder.writeFinish(); err != nil {
+		if err := encoder.writeFinishReason("stop"); err != nil {
 			b.Fatal(err)
 		}
 		if err := encoder.writeUsage(usage); err != nil {

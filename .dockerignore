@@ -7,10 +7,11 @@
 bin/
 coverage.*
 *.out
-bench/results/
 bench/
 third_party/
 tests/
+.playwright-cli/
+output/playwright/
 .idea/
 .vscode/
 .DS_Store

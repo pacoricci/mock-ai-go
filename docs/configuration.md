@@ -37,7 +37,8 @@ length and content, including across JSON and SSE. Without a seed, each
 generation independently samples its length, so identical requests may differ.
 Responses and Anthropic do not expose a seed field.
 
-Both bounds must be positive, ordered, and at most `MAX_COMPLETION_TOKENS`.
+Unset bounds use their defaults capped at `MAX_COMPLETION_TOKENS`. Positive
+bounds must be ordered and at most `MAX_COMPLETION_TOKENS`.
 Set both to zero to disable sampling and restore fixed output sizes: the request
 limit, or `DEFAULT_COMPLETION_TOKENS` when omitted. Equal positive bounds give a
 fixed word count capped by the request limit. Structured output and tool planning
@@ -55,12 +56,17 @@ SSE_INITIAL_DELAY=0s SSE_DELAY=0s SSE_DELAY_JITTER=0s make run
 
 JSON responses are unpaced. See [timing estimates](benchmarks.md#timing-and-metrics).
 
+On SIGINT or SIGTERM the service stops taking new connections and allows
+in-flight requests up to five seconds to finish.
+
 ## Docker
 
 `make docker-run` builds and runs the non-root image on `127.0.0.1:8080`.
 `make docker-up` uses Compose; set `HTTP_HOST_PORT=8081` to change its host port.
 Both publish the port on the host loopback interface only.
 Pass server variables with `docker run --env` or Compose `environment`.
+The image's health check follows `HTTP_ADDR`. If you change the container port,
+update the target in `--publish` or Compose `ports`.
 
 ## Network access
 

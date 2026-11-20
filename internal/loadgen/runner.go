@@ -1,21 +1,20 @@
 package loadgen
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/bits"
+	"mime"
 	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 )
-
-const maxSSEEventBytes = 1 << 20
 
 // Run executes a scenario and waits for all streams to finish or be canceled.
 func Run(ctx context.Context, scenario Scenario) (Result, error) {
@@ -105,7 +104,9 @@ func waitForRamp(ctx context.Context, startedAt time.Time, ramp time.Duration, i
 	if ramp == 0 || connections <= 1 {
 		return ctx.Err()
 	}
-	target := startedAt.Add(time.Duration(index) * ramp / time.Duration(connections-1))
+	high, low := bits.Mul64(uint64(index), uint64(ramp))
+	offset, _ := bits.Div64(high, low, uint64(connections-1))
+	target := startedAt.Add(time.Duration(offset))
 	delay := time.Until(target)
 	if delay <= 0 {
 		return ctx.Err()
@@ -156,7 +157,9 @@ func runConnection(ctx context.Context, client *http.Client, scenario Scenario, 
 		counts.addError(fmt.Errorf("open stream: status %s: %s", response.Status, strings.TrimSpace(string(message))))
 		return
 	}
-	if contentType := response.Header.Get("Content-Type"); !strings.HasPrefix(contentType, "text/event-stream") {
+	contentType := response.Header.Get("Content-Type")
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil || mediaType != "text/event-stream" {
 		counts.addError(fmt.Errorf("open stream: unexpected Content-Type %q", contentType))
 		return
 	}
@@ -164,56 +167,50 @@ func runConnection(ctx context.Context, client *http.Client, scenario Scenario, 
 	counts.connectionOpened(time.Since(openedAt))
 	defer counts.connectionClosed()
 
-	reader := &countingReader{reader: response.Body, counts: counts}
-	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 4096), maxSSEEventBytes)
-	var eventName string
-	validation := eventValidation{protocol: scenario.effectiveProtocol()}
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if bytes.HasPrefix(line, []byte("event:")) {
-			eventName = string(bytes.TrimSpace(bytes.TrimPrefix(line, []byte("event:"))))
-			continue
+	reader := &countingReader{reader: response.Body}
+	events := newSSEReader(reader)
+	validation := eventValidation{protocol: scenario.effectiveProtocol(), includeUsage: scenario.Request.IncludeUsage}
+	var eventCount uint64
+	defer func() {
+		counts.bytes.Add(reader.bytesRead)
+		counts.events.Add(eventCount)
+		counts.usageChunks.Add(validation.usageChunks)
+		counts.invalidEvents.Add(validation.invalidEvents)
+		counts.invalidUsage.Add(validation.invalidUsage)
+	}()
+	done := false
+	for events.next() {
+		eventCount++
+		if bytes.Equal(bytes.TrimSpace(events.data), []byte("[DONE]")) {
+			done = true
+			break
 		}
-		if !bytes.HasPrefix(line, []byte("data:")) {
-			if len(line) == 0 {
-				eventName = ""
-			}
-			continue
-		}
-		payload := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
-		counts.events.Add(1)
-		if bytes.Equal(payload, []byte("[DONE]")) {
-			if validation.protocol == ProtocolResponses && !validation.terminalSeen {
-				counts.invalidEvents.Add(1)
-			}
-			if validation.protocol == ProtocolChatCompletions || (validation.completed && !validation.failureSeen) {
-				counts.completed.Add(1)
-			}
-			return
-		}
-		if validation.validate(eventName, payload, counts) {
+		if validation.validate(events.name, events.data) {
 			contentTiming.observe(time.Now())
 		}
-		eventName = ""
 		if delay := time.Duration(scenario.ReadDelay); delay > 0 {
 			if err := wait(connectionContext, delay); err != nil {
-				counts.canceled.Add(1)
-				return
+				break
 			}
 		}
 	}
 
-	if err := scanner.Err(); err != nil {
-		if connectionContext.Err() != nil {
-			counts.canceled.Add(1)
-			return
-		}
-		counts.addError(fmt.Errorf("read stream: %w", err))
+	if done && validation.complete() {
+		counts.completed.Add(1)
+	}
+	if validation.failure != nil {
+		counts.addError(validation.failure)
+		return
+	}
+	if done {
 		return
 	}
 	if connectionContext.Err() != nil {
 		counts.canceled.Add(1)
+		return
+	}
+	if events.err != nil {
+		counts.addError(fmt.Errorf("read stream: %w", events.err))
 		return
 	}
 	counts.addError(errors.New("read stream: closed before [DONE]"))
@@ -222,84 +219,101 @@ func runConnection(ctx context.Context, client *http.Client, scenario Scenario, 
 type usageEvent struct {
 	Choices []struct {
 		Delta struct {
-			Role    *string `json:"role"`
 			Content *string `json:"content"`
 		} `json:"delta"`
 	} `json:"choices"`
 	Usage *struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
-		TotalTokens      int `json:"total_tokens"`
+		PromptTokens     *int64 `json:"prompt_tokens"`
+		CompletionTokens *int64 `json:"completion_tokens"`
+		TotalTokens      *int64 `json:"total_tokens"`
 	} `json:"usage"`
 }
 
-func validateChatEvent(payload []byte, counts *counters) bool {
-	if !json.Valid(payload) {
-		counts.invalidEvents.Add(1)
-		return false
-	}
+func (v *eventValidation) validateChatEvent(payload []byte) bool {
 	var event usageEvent
-	if err := json.Unmarshal(payload, &event); err != nil {
-		counts.invalidEvents.Add(1)
+	if err := json.Unmarshal(payload, &event); err != nil || event.Choices == nil {
+		v.invalidEvents++
 		return false
 	}
 	if event.Usage != nil {
-		counts.usageChunks.Add(1)
-		if event.Usage.PromptTokens < 0 || event.Usage.CompletionTokens < 0 ||
-			event.Usage.TotalTokens != event.Usage.PromptTokens+event.Usage.CompletionTokens {
-			counts.invalidUsage.Add(1)
+		v.usageChunks++
+		if v.usageSeen || !validTokenCounts(event.Usage.PromptTokens, event.Usage.CompletionTokens, event.Usage.TotalTokens) {
+			v.invalidUsage++
 		}
+		v.usageSeen = true
 	}
 	for _, choice := range event.Choices {
-		if choice.Delta.Role == nil && choice.Delta.Content != nil {
+		if choice.Delta.Content != nil && *choice.Delta.Content != "" {
 			return true
 		}
 	}
 	return false
 }
 
+func validTokenCounts(input, output, total *int64) bool {
+	return input != nil && output != nil && total != nil &&
+		*input >= 0 && *output >= 0 && *total >= 0 && *total-*input == *output
+}
+
 type eventValidation struct {
-	protocol     Protocol
-	nextSequence int
-	terminalSeen bool
-	completed    bool
-	failureSeen  bool
+	protocol      Protocol
+	includeUsage  bool
+	usageSeen     bool
+	nextSequence  int
+	terminalSeen  bool
+	completed     bool
+	failure       error
+	usageChunks   uint64
+	invalidEvents uint64
+	invalidUsage  uint64
 }
 
 type responseEvent struct {
-	Type           string  `json:"type"`
-	SequenceNumber *int    `json:"sequence_number"`
-	Delta          *string `json:"delta"`
-	Code           string  `json:"code"`
-	Message        string  `json:"message"`
+	Type           string                `json:"type"`
+	SequenceNumber *int                  `json:"sequence_number"`
+	Delta          *string               `json:"delta"`
+	Code           string                `json:"code"`
+	Message        string                `json:"message"`
+	Error          *responseErrorDetails `json:"error"`
 	Response       *struct {
-		Error *struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
+		Error             *responseErrorDetails `json:"error"`
 		IncompleteDetails *struct {
 			Reason string `json:"reason"`
 		} `json:"incomplete_details"`
 		Usage *struct {
-			InputTokens  int `json:"input_tokens"`
-			OutputTokens int `json:"output_tokens"`
-			TotalTokens  int `json:"total_tokens"`
+			InputTokens  *int64 `json:"input_tokens"`
+			OutputTokens *int64 `json:"output_tokens"`
+			TotalTokens  *int64 `json:"total_tokens"`
 		} `json:"usage"`
 	} `json:"response"`
 }
 
-func (v *eventValidation) validate(eventName string, payload []byte, counts *counters) bool {
+type responseErrorDetails struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func (v *eventValidation) complete() bool {
 	if v.protocol == ProtocolChatCompletions {
-		return validateChatEvent(payload, counts)
+		if v.includeUsage && !v.usageSeen {
+			v.invalidUsage++
+		}
+		return true
 	}
-	if !json.Valid(payload) {
-		counts.invalidEvents.Add(1)
-		return false
+	if !v.terminalSeen {
+		v.invalidEvents++
+	}
+	return v.completed && v.failure == nil
+}
+
+func (v *eventValidation) validate(eventName string, payload []byte) bool {
+	if v.protocol == ProtocolChatCompletions {
+		return v.validateChatEvent(payload)
 	}
 	var event responseEvent
-	if err := json.Unmarshal(payload, &event); err != nil || !validResponseEventType(event.Type) ||
+	if err := json.Unmarshal(payload, &event); err != nil || v.terminalSeen || !validResponseEventType(event.Type) ||
 		eventName != event.Type || event.SequenceNumber == nil || *event.SequenceNumber != v.nextSequence {
-		counts.invalidEvents.Add(1)
+		v.invalidEvents++
 		return false
 	}
 	v.nextSequence++
@@ -309,13 +323,13 @@ func (v *eventValidation) validate(eventName string, payload []byte, counts *cou
 		v.terminalSeen = true
 		v.completed = true
 		if event.Response == nil || event.Response.Usage == nil {
-			counts.invalidUsage.Add(1)
+			v.invalidUsage++
 			return false
 		}
 		usage := event.Response.Usage
-		counts.usageChunks.Add(1)
-		if usage.InputTokens < 0 || usage.OutputTokens < 0 || usage.TotalTokens != usage.InputTokens+usage.OutputTokens {
-			counts.invalidUsage.Add(1)
+		v.usageChunks++
+		if !validTokenCounts(usage.InputTokens, usage.OutputTokens, usage.TotalTokens) {
+			v.invalidUsage++
 		}
 	case "response.failed", "response.incomplete":
 		v.terminalSeen = true
@@ -328,19 +342,32 @@ func (v *eventValidation) validate(eventName string, payload []byte, counts *cou
 				message = event.Response.IncompleteDetails.Reason
 			}
 		}
-		v.recordFailure(counts, event.Type, code, message)
+		v.recordFailure(event.Type, code, message)
 	case "error":
-		v.recordFailure(counts, event.Type, event.Code, event.Message)
+		if event.Error != nil {
+			v.recordFailure(event.Type, event.Error.Code, event.Error.Message)
+		} else {
+			v.recordFailure(event.Type, event.Code, event.Message)
+		}
+	case "response.output_text.delta":
+		if event.Delta == nil {
+			v.invalidEvents++
+			return false
+		}
+		return *event.Delta != ""
 	}
-	return event.Type == "response.output_text.delta" && event.Delta != nil
+	return false
 }
 
-func (v *eventValidation) recordFailure(counts *counters, eventType, code, message string) {
-	if v.failureSeen {
+func (v *eventValidation) recordFailure(eventType, code, message string) {
+	if v.failure != nil {
 		return
 	}
-	v.failureSeen = true
-	counts.addError(fmt.Errorf("response stream: %s: %s", eventType, strings.TrimSpace(code+" "+message)))
+	if details := strings.TrimSpace(code + " " + message); details != "" {
+		v.failure = fmt.Errorf("response stream: %s: %s", eventType, details)
+		return
+	}
+	v.failure = fmt.Errorf("response stream: %s", eventType)
 }
 
 func validResponseEventType(eventType string) bool {
@@ -383,12 +410,12 @@ func wait(ctx context.Context, duration time.Duration) error {
 }
 
 type countingReader struct {
-	reader io.Reader
-	counts *counters
+	reader    io.Reader
+	bytesRead uint64
 }
 
 func (r *countingReader) Read(buffer []byte) (int, error) {
 	read, err := r.reader.Read(buffer)
-	r.counts.bytes.Add(uint64(read))
+	r.bytesRead += uint64(read)
 	return read, err
 }

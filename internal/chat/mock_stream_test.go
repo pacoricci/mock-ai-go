@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,32 @@ func TestMockModelStreamMatchesComplete(t *testing.T) {
 	}
 	if chunks != 3 {
 		t.Fatalf("Stream() chunks = %d, want 3", chunks)
+	}
+}
+
+func TestMockModelBoundsTextChunkCapacityByOutputSize(t *testing.T) {
+	t.Parallel()
+
+	chatModel := newTestMockModel(t, MockOptions{
+		DefaultCompletionTokens: 8,
+		MaxCompletionTokens:     64,
+		StreamTokensPerChunk:    math.MaxInt,
+	})
+	request := Request{Messages: []Message{{Role: "user", Content: "Hello"}}}
+	complete, err := chatModel.Complete(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks := 0
+	usage, err := chatModel.Stream(context.Background(), request, func(chunk Chunk) error {
+		chunks++
+		if string(chunk.Delta) != complete.Content {
+			t.Fatalf("Stream() chunk = %q, want %q", chunk.Delta, complete.Content)
+		}
+		return nil
+	})
+	if err != nil || usage != complete.Usage || chunks != 1 {
+		t.Fatalf("Stream() yielded %d chunks, usage %#v, error %v", chunks, usage, err)
 	}
 }
 

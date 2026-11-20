@@ -258,36 +258,34 @@ func synthesizeArray(schema map[string]any, name string, random *xorshift64Star,
 	return result
 }
 
-func synthesizeInteger(schema map[string]any, random *xorshift64Star) int64 {
-	minimum, hasMinimum := jsonSchemaNumber(schema["minimum"])
-	maximum, hasMaximum := jsonSchemaNumber(schema["maximum"])
-	if !hasMinimum {
-		minimum = 0
-	}
-	if !hasMaximum {
-		maximum = minimum + 999
-	}
-	if maximum < minimum {
-		maximum = minimum
-	}
-	span := uint64(min(maximum-minimum, 999)) + 1
-	return int64(minimum) + int64(uniformUint64n(random, span))
+func synthesizeInteger(schema map[string]any, random *xorshift64Star) float64 {
+	minimum, maximum := syntheticNumberBounds(schema, 999)
+	minimum = math.Ceil(minimum)
+	maximum = math.Floor(maximum)
+	span := uint64(min(max(maximum-minimum, 0), 999)) + 1
+	return minimum + float64(uniformUint64n(random, span))
 }
 
 func synthesizeNumber(schema map[string]any, random *xorshift64Star) float64 {
+	minimum, maximum := syntheticNumberBounds(schema, 100)
+	fraction := float64(uniformUint64n(random, 10_001)) / 10_000
+	span := maximum - minimum
+	if math.IsInf(span, 1) {
+		return (1-fraction)*minimum + fraction*maximum
+	}
+	return min(minimum+span*fraction, maximum)
+}
+
+func syntheticNumberBounds(schema map[string]any, defaultSpan float64) (float64, float64) {
 	minimum, hasMinimum := jsonSchemaNumber(schema["minimum"])
 	maximum, hasMaximum := jsonSchemaNumber(schema["maximum"])
-	if !hasMinimum {
-		minimum = 0
+	if !hasMinimum && hasMaximum && maximum < 0 {
+		minimum = maximum - defaultSpan
 	}
 	if !hasMaximum {
-		maximum = minimum + 100
+		maximum = minimum + defaultSpan
 	}
-	if maximum < minimum {
-		maximum = minimum
-	}
-	fraction := float64(uniformUint64n(random, 10_001)) / 10_000
-	return minimum + (maximum-minimum)*fraction
+	return minimum, max(minimum, maximum)
 }
 
 func synthesizeString(schema map[string]any, name string, random *xorshift64Star) string {
@@ -325,7 +323,7 @@ func sanitizeArgumentName(name string) string {
 
 func jsonSchemaInt(value any) (int, bool) {
 	number, ok := jsonSchemaNumber(value)
-	if !ok || number > float64(math.MaxInt) || number < float64(math.MinInt) {
+	if !ok || number >= -float64(math.MinInt) || number < float64(math.MinInt) || number != math.Trunc(number) {
 		return 0, false
 	}
 	return int(number), true
@@ -333,6 +331,10 @@ func jsonSchemaInt(value any) (int, bool) {
 
 func jsonSchemaNumber(value any) (float64, bool) {
 	number, ok := value.(float64)
+	if raw, isJSON := value.(json.Number); isJSON {
+		parsed, err := raw.Float64()
+		number, ok = parsed, err == nil
+	}
 	if !ok || math.IsNaN(number) || math.IsInf(number, 0) {
 		return 0, false
 	}

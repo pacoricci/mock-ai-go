@@ -24,9 +24,6 @@ func TestRegistry(t *testing.T) {
 	if got.Info() != chatModel.Info() {
 		t.Fatalf("Get().Info() = %#v, want %#v", got.Info(), chatModel.Info())
 	}
-	if registry.Len() != 1 {
-		t.Fatalf("Len() = %d, want 1", registry.Len())
-	}
 	if _, ok := registry.Get("missing"); ok {
 		t.Fatal("Get() found an unregistered model")
 	}
@@ -43,7 +40,9 @@ func TestRegistryRejectsInvalidModels(t *testing.T) {
 		isErr  error
 	}{
 		{name: "nil", models: []Model{nil}, isErr: ErrNilModel},
+		{name: "nil pointer", models: []Model{(*MockModel)(nil)}, isErr: ErrNilModel},
 		{name: "empty ID", models: []Model{stubModel{info: model.Info{Kind: model.KindChat}}}, isErr: ErrEmptyModelID},
+		{name: "invalid UTF-8 ID", models: []Model{stubModel{info: model.Info{ID: "model-\xff", Kind: model.KindChat}}}, isErr: ErrInvalidModelID},
 		{name: "duplicate ID", models: []Model{valid, valid}},
 		{name: "wrong kind", models: []Model{stubModel{info: model.Info{ID: "embedding", Kind: "embedding"}}}},
 	}

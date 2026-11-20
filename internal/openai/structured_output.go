@@ -13,7 +13,11 @@ import (
 )
 
 type outputFormat struct {
-	Type        string          `json:"type"`
+	Type string `json:"type"`
+	schemaFormat
+}
+
+type schemaFormat struct {
 	Name        string          `json:"name,omitempty"`
 	Description string          `json:"description,omitempty"`
 	Schema      json.RawMessage `json:"schema,omitempty"`
@@ -39,14 +43,17 @@ func normalizeChatFormat(raw json.RawMessage) (structuredFormat, *responseReques
 		return structuredFormat{}, formatError("response_format", err.Error())
 	}
 	if envelope.Type == "json_schema" {
-		var format outputFormat
-		if err := decodeFormat(envelope.JSONSchema, &format); err != nil {
+		var settings struct {
+			Type json.RawMessage `json:"type"`
+			schemaFormat
+		}
+		if err := decodeFormat(envelope.JSONSchema, &settings); err != nil {
 			return structuredFormat{}, formatError("response_format.json_schema", err.Error())
 		}
-		if format.Type != "" {
+		if settings.Type != nil {
 			return structuredFormat{}, formatError("response_format.json_schema.type", "type belongs in response_format")
 		}
-		format.Type = envelope.Type
+		format := outputFormat{Type: envelope.Type, schemaFormat: settings.schemaFormat}
 		return compileFormat(format, "response_format.json_schema")
 	}
 	if envelope.JSONSchema != nil {
@@ -73,6 +80,14 @@ func normalizeResponseFormat(raw json.RawMessage) (structuredFormat, *responseRe
 	if err := decodeFormat(config.Format, &format); err != nil {
 		return structuredFormat{}, formatError("text.format", err.Error())
 	}
+	if format.Type == "text" || format.Type == "json_object" {
+		var plain struct {
+			Type string `json:"type"`
+		}
+		if err := decodeFormat(config.Format, &plain); err != nil {
+			return structuredFormat{}, formatError("text.format", "schema settings require type json_schema")
+		}
+	}
 	return compileFormat(format, "text.format")
 }
 
@@ -97,10 +112,9 @@ func formatError(param, message string) *responseRequestError {
 func compileFormat(format outputFormat, param string) (structuredFormat, *responseRequestError) {
 	result := structuredFormat{format: format, param: param}
 	switch format.Type {
-	case "text", "json_object":
-		if format.Name != "" || format.Description != "" || format.Schema != nil || format.Strict != nil {
-			return result, formatError(param, "schema settings require type json_schema")
-		}
+	case "text":
+		return result, nil
+	case "json_object":
 	case "json_schema":
 		if !validFormatName(format.Name) {
 			return result, formatError(param+".name", "name requires 1-64 ASCII letters, digits, underscores or hyphens")
@@ -141,26 +155,33 @@ type textGeneration struct {
 	plan       *chat.StructuredPlan
 }
 
-func prepareTextGeneration(ctx context.Context, model chat.Model, request chat.Request, format structuredFormat) (textGeneration, *responseRequestError, error) {
+func bindTextGeneration(model chat.Model, format structuredFormat) (textGeneration, *responseRequestError) {
 	generation := textGeneration{Model: model}
 	if format.format.Type == "text" {
-		return generation, nil, nil
+		return generation, nil
 	}
 	capability, ok := model.(chat.StructuredModel)
 	if !ok {
-		return generation, formatError(format.param, "model does not support structured output"), nil
+		return generation, formatError(format.param, "model does not support structured output")
 	}
-	plan, err := capability.PlanStructured(ctx, chat.StructuredRequest{Request: request, Schema: format.schema, Format: format.fingerprint})
+	generation.structured = capability
+	return generation, nil
+}
+
+func (g *textGeneration) prepare(ctx context.Context, request chat.Request, format structuredFormat) (*responseRequestError, error) {
+	if g.structured == nil {
+		return nil, nil
+	}
+	plan, err := g.structured.PlanStructured(ctx, chat.StructuredRequest{Request: request, Schema: format.schema, Format: format.fingerprint})
 	if err != nil {
 		var schemaError *jsonschema.Error
 		if errors.As(err, &schemaError) {
-			return generation, formatError(format.param+".schema", schemaError.Error()), nil
+			return formatError(format.param+".schema", schemaError.Error()), nil
 		}
-		return generation, nil, err
+		return nil, err
 	}
-	generation.structured = capability
-	generation.plan = &plan
-	return generation, nil, nil
+	g.plan = &plan
+	return nil, nil
 }
 
 // Complete returns ordinary text or the prepared structured output.
@@ -190,13 +211,6 @@ func (g textGeneration) finishReason() string {
 		return "length"
 	}
 	return "stop"
-}
-
-func (g textGeneration) outputStatus() string {
-	if g.incomplete() {
-		return "incomplete"
-	}
-	return "completed"
 }
 
 // schemaErrorParameter converts a compiler JSON Pointer into a provider parameter

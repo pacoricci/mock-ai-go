@@ -54,7 +54,7 @@ func prepareResponseContexts(
 	if err != nil {
 		return responseContexts{}, nil, err
 	}
-	carryContext, err := baseContext.AbsorbAll(toolContextItems)
+	toolContext, err := baseContext.AbsorbAll(toolContextItems)
 	if err != nil {
 		return responseContexts{}, newResponseRequestError(
 			fmt.Sprintf("tools cannot be added to the conversation context: %v", err),
@@ -62,7 +62,7 @@ func prepareResponseContexts(
 			"invalid_value",
 		), nil
 	}
-	carryContext, err = carryContext.AbsorbAll(contextItems)
+	carryContext, err := toolContext.AbsorbAll(contextItems)
 	if err != nil {
 		return responseContexts{}, newResponseRequestError(
 			fmt.Sprintf("input cannot be added to the conversation context: %v", err),
@@ -70,19 +70,16 @@ func prepareResponseContexts(
 			"invalid_value",
 		), nil
 	}
-	generationContext, err := baseContext.AbsorbAll(toolContextItems)
-	if err != nil {
-		return responseContexts{}, nil, err
+	if instructions == nil {
+		return responseContexts{planning: planningContext, generation: carryContext, carry: carryContext}, nil, nil
 	}
-	if instructions != nil {
-		generationContext, err = generationContext.Absorb(responseInstructionContextItem(*instructions))
-		if err != nil {
-			return responseContexts{}, newResponseRequestError(
-				fmt.Sprintf("instructions cannot be added to the conversation context: %v", err),
-				"instructions",
-				"invalid_value",
-			), nil
-		}
+	generationContext, err := toolContext.Absorb(responseInstructionContextItem(*instructions))
+	if err != nil {
+		return responseContexts{}, newResponseRequestError(
+			fmt.Sprintf("instructions cannot be added to the conversation context: %v", err),
+			"instructions",
+			"invalid_value",
+		), nil
 	}
 	generationContext, err = generationContext.AbsorbAll(contextItems)
 	if err != nil {

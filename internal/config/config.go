@@ -61,11 +61,11 @@ func FromEnv() (Config, error) {
 	if defaultTokens > maxTokens {
 		return Config{}, fmt.Errorf("DEFAULT_COMPLETION_TOKENS must not exceed MAX_COMPLETION_TOKENS")
 	}
-	minTextTokens, err := nonNegativeIntFromEnv("TEXT_MIN_TOKENS", defaultMinTextTokens)
+	minTextTokens, err := nonNegativeIntFromEnv("TEXT_MIN_TOKENS", min(defaultMinTextTokens, maxTokens))
 	if err != nil {
 		return Config{}, err
 	}
-	maxTextTokens, err := nonNegativeIntFromEnv("TEXT_MAX_TOKENS", defaultMaxTextTokens)
+	maxTextTokens, err := nonNegativeIntFromEnv("TEXT_MAX_TOKENS", min(defaultMaxTextTokens, maxTokens))
 	if err != nil {
 		return Config{}, err
 	}

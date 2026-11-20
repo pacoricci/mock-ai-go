@@ -7,6 +7,7 @@ Chat Completions reproduces length and content for the same request with an expl
 `seed`; JSON and SSE agree. Without a seed, repeated generations may differ in
 length and content. Responses does not expose a seed field.
 See [text length configuration](configuration.md#text-length) for fixed-size mode.
+The JSON request body limit is 1 MiB, including whitespace.
 
 ## Chat Completions
 
@@ -64,8 +65,9 @@ relevant history; the returned ID cannot be continued.
 State is lost on restart and is not shared between replicas. Snapshots contain
 context digests, usage estimates, and emitted call IDs, not conversation text.
 Tool configuration contributes to context; instructions do not carry forward.
-Failed, cancelled, or interrupted streams are never stored. A failed write of
-`response.completed` or `response.incomplete` removes the pending snapshot.
+Cancellation detected before terminal delivery skips storage. A reported JSON
+write failure or a failed write or flush of `response.completed` or
+`response.incomplete` removes the pending snapshot.
 
 The store uses an absolute TTL and FIFO eviction. Reads do not renew expiry.
 Entry and logical-byte limits cover snapshots, not in-flight requests; see
@@ -76,8 +78,9 @@ Entry and logical-byte limits cover snapshots, not in-flight requests; see
 | `invalid_value` | Malformed ID or model mismatch. |
 | `previous_response_not_found` | Unstored, expired, evicted, or restart-invalidated ID. |
 
-Both identify `previous_response_id` as the parameter. IDs are opaque
-`resp_mock_` values followed by 32 lowercase hexadecimal characters.
+Both identify `previous_response_id` as the parameter. Response IDs are opaque
+`resp_mock_` values followed by 32 lowercase hexadecimal characters. A generated
+text message has its own opaque item ID derived from the Response ID.
 
 ## Function calling
 
@@ -113,7 +116,9 @@ Parallel selection defaults on and emits distinct calls. Setting
 `max_tool_calls` as a cap.
 
 Arguments support objects, required properties, primitives, enums, constants,
-arrays, and simple `oneOf`/`anyOf` branches. Advanced constraints are best-effort:
+arrays, and simple `oneOf`/`anyOf` branches. Numeric constants and enum values
+retain their JSON precision. Synthesized numbers take supported bounds into
+account. Advanced constraints are best-effort:
 `strict: true` does not enforce them; Responses returns `strict: false`.
 [Structured text](structured-output.md) uses a separate, validated schema subset.
 

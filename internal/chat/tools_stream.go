@@ -24,7 +24,10 @@ func (m *MockModel) StreamTools(ctx context.Context, request Request, plan ToolP
 	if err != nil {
 		return err
 	}
-	random := newXorshift64Star(m.requestSeed(request, completionTokens) ^ temporalSeedSalt ^ mixSeed(request.StreamNonce))
+	var random xorshift64Star
+	if m.streamDelayJitter > 0 {
+		random = newXorshift64Star(m.requestSeed(request, completionTokens) ^ temporalSeedSalt ^ mixSeed(request.StreamNonce))
+	}
 	var timer reusableTimer
 	defer timer.stop()
 	if err := timer.wait(ctx, m.streamInitialDelay); err != nil {

@@ -79,6 +79,7 @@ func TestMockModelValidation(t *testing.T) {
 		wantErr error
 	}{
 		{name: "empty ID", id: " ", options: testMockOptions(), wantErr: ErrEmptyMockModelID},
+		{name: "invalid UTF-8 ID", id: "model-\xff", options: testMockOptions(), wantErr: ErrInvalidModelID},
 		{name: "default tokens", id: "model", options: MockOptions{MaxCompletionTokens: 64, StreamTokensPerChunk: 2}, wantErr: ErrInvalidDefaultCompletionTokens},
 		{name: "max below default", id: "model", options: MockOptions{DefaultCompletionTokens: 8, MaxCompletionTokens: 7, StreamTokensPerChunk: 2}, wantErr: ErrInvalidMaxCompletionTokens},
 		{name: "absolute max", id: "model", options: MockOptions{DefaultCompletionTokens: 8, MaxCompletionTokens: absoluteMaxCompletionTokens + 1, StreamTokensPerChunk: 2}, wantErr: ErrInvalidMaxCompletionTokens},

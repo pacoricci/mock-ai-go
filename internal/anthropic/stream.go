@@ -1,6 +1,7 @@
 package anthropic
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -34,12 +35,18 @@ type messageDelta struct {
 }
 
 type eventWriter struct {
-	w       http.ResponseWriter
-	started bool
-	failed  bool
+	ctx        context.Context
+	w          http.ResponseWriter
+	controller *http.ResponseController
+	buffer     []byte
+	started    bool
+	failed     bool
 }
 
 func (writer *eventWriter) write(kind string, value any) error {
+	if err := writer.ctx.Err(); err != nil {
+		return err
+	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return err
@@ -49,14 +56,17 @@ func (writer *eventWriter) write(kind string, value any) error {
 		writer.w.Header().Set("Cache-Control", "no-cache")
 		writer.started = true
 	}
-	payload := append([]byte("event: "+kind+"\ndata: "), encoded...)
-	payload = append(payload, '\n', '\n')
-	n, err := writer.w.Write(payload)
-	if err == nil && n != len(payload) {
+	writer.buffer = append(writer.buffer[:0], "event: "...)
+	writer.buffer = append(writer.buffer, kind...)
+	writer.buffer = append(writer.buffer, "\ndata: "...)
+	writer.buffer = append(writer.buffer, encoded...)
+	writer.buffer = append(writer.buffer, '\n', '\n')
+	n, err := writer.w.Write(writer.buffer)
+	if err == nil && n != len(writer.buffer) {
 		err = io.ErrShortWrite
 	}
 	if err == nil {
-		err = http.NewResponseController(writer.w).Flush()
+		err = writer.controller.Flush()
 	}
 	writer.failed = err != nil
 	return err
@@ -67,7 +77,7 @@ func (writer *eventWriter) event(event streamEvent) error {
 }
 
 func streamMessage(w http.ResponseWriter, r *http.Request, requestID string, response messageResponse, request chat.Request, model chat.Model, plan chat.ToolPlan) {
-	writer := &eventWriter{w: w}
+	writer := &eventWriter{ctx: r.Context(), w: w, controller: http.NewResponseController(w)}
 	inputTokens, err := request.ContextState.PromptTokens()
 	if err != nil {
 		writeModelError(w, requestID, err)

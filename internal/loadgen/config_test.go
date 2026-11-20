@@ -2,6 +2,7 @@ package loadgen
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -71,6 +72,12 @@ func TestScenarioValidation(t *testing.T) {
 	invalid.Protocol = ProtocolResponses
 	if err := invalid.Validate(); err == nil || !strings.Contains(err.Error(), "at least 16") {
 		t.Fatalf("Validate() error = %v, want responses token minimum error", err)
+	}
+
+	invalid = valid
+	invalid.RampUp = Duration(math.MaxInt64)
+	if err := invalid.Validate(); err == nil || !strings.Contains(err.Error(), "ramp_up plus duration") {
+		t.Fatalf("Validate() error = %v, want total duration overflow error", err)
 	}
 }
 

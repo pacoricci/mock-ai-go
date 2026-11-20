@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/pacoricci/mock-ai-go/internal/chat"
 )
@@ -109,7 +110,7 @@ func newResponseGenerationMetadata(
 	request responseRequest,
 	toolConfig functionToolConfig,
 	responseID string,
-	nonce uint64,
+	format outputFormat,
 ) responseGenerationMetadata {
 	metadata := request.Metadata
 	if metadata == nil {
@@ -121,9 +122,9 @@ func newResponseGenerationMetadata(
 	}
 
 	return responseGenerationMetadata{
-		TextFormat:         outputFormat{Type: "text"},
+		TextFormat:         format,
 		ResponseID:         responseID,
-		MessageID:          fmt.Sprintf("msg-mock-%d", nonce),
+		MessageID:          "msg-mock-" + strings.TrimPrefix(responseID, responseIDPrefix),
 		CreatedAt:          h.now().Unix(),
 		Model:              request.Model,
 		PreviousResponseID: request.PreviousResponseID,

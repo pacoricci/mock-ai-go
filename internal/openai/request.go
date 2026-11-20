@@ -14,20 +14,19 @@ func decodeJSONRequest[T any](w http.ResponseWriter, r *http.Request) (T, bool) 
 	decoder := json.NewDecoder(body)
 
 	var request T
-	if err := decoder.Decode(&request); err != nil {
-		message := "Invalid JSON request body"
-		var maxBytesError *http.MaxBytesError
-		if errors.As(err, &maxBytesError) {
-			message = "Request body is too large"
+	err := decoder.Decode(&request)
+	message := "Invalid JSON request body"
+	if err == nil {
+		err = decoder.Decode(&struct{}{})
+		if errors.Is(err, io.EOF) {
+			return request, true
 		}
-		writeError(w, http.StatusBadRequest, message, "invalid_request_error", nil, nil)
-		return request, false
+		message = "Request body must contain a single JSON object"
 	}
-
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, "Request body must contain a single JSON object", "invalid_request_error", nil, nil)
-		return request, false
+	var maxBytesError *http.MaxBytesError
+	if errors.As(err, &maxBytesError) {
+		message = "Request body is too large"
 	}
-
-	return request, true
+	writeError(w, http.StatusBadRequest, message, "invalid_request_error", nil, nil)
+	return request, false
 }

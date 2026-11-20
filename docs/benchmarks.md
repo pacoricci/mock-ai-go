@@ -18,20 +18,25 @@ mkdir -p bench/results
 ```
 
 [Scenarios](../bench/scenarios) cover both protocols, concurrency, pacing, and
-cancellation. `server_env` records settings; the CLI does not apply them or start
-the server. Separate processes keep generator activity out of server metrics.
-Use `ssebench -h` for flags; an empty `metrics_url` disables diagnostics.
+cancellation. Apply the settings in `server_env` when you start the server. The
+active and disconnect scenarios use the same 4,096-word workload. This keeps
+paced streams open for the test window and gives the unpaced run a comparable
+output size. Separate processes keep generator activity out of server metrics.
+Use `ssebench -h` for flags. An empty `metrics_url` disables diagnostics.
 
 ## Output
 
-The stderr summary shows stream counts, errors, throughput, and opening-latency/
-content-gap percentiles (`n/a` without samples). JSON includes scenario,
-environment, error samples, and optional metrics. Omit `-output` or use `-` to
-write JSON to stdout.
+The stderr summary shows stream counts, errors, throughput, and nearest-rank
+percentiles for opening latencies and content gaps (`n/a` without samples).
+JSON includes scenario, environment, error samples, and optional metrics. Omit
+`-output` or use `-` to write JSON to stdout.
 
-Exit codes: 0 for no stream/protocol errors, 1 for execution/output failures or
-invalid results, 2 for CLI usage errors. Planned cancellations are reported
-separately and do not alone fail a run.
+The CLI exits with 0 when the workload finishes without stream or protocol
+errors, 1 for execution or output failures, invalid results, or interruptions,
+and 2 for CLI usage errors. An interrupted workload can still produce a partial
+result. Planned cancellations from the scenario's time limits do not fail a run.
+Chat streams that request usage must deliver exactly one valid usage chunk
+before `[DONE]` if they run to completion.
 
 ## Timing and metrics
 
@@ -50,8 +55,12 @@ This profile does not model prompt processing, reasoning, queuing, or bursts.
 
 Elapsed time starts after the initial diagnostics sample and ends when workers
 return, before final metrics collection. Throughput includes ramp-up and streaming.
-Diagnostics sample Go runtime metrics before, during, and after load; they exclude
-OS RSS and total CPU. Memory per stream is a baseline-to-peak estimate.
+Diagnostics sample Go runtime metrics before, during, and after load. Deltas
+compare the baseline with the latest successful scrape and include metrics
+present in both. The memory per stream estimate divides the baseline-to-peak
+increase by the maximum observed stream count. It requires the memory metrics
+in both the baseline and latest successful scrape and at least two successful
+scrapes.
 
 ## Reference capacity measurement
 

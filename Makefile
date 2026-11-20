@@ -1,10 +1,5 @@
 .PHONY: build build-bench bench fmt run test test-openai-sdk test-anthropic-sdk vet lint check openresponses-compliance docker-build docker-run docker-up clean
 
-OPENRESPONSES_BASE_URL ?= http://127.0.0.1:8080/v1
-OPENRESPONSES_API_KEY ?= mock-api-key
-OPENRESPONSES_MODEL ?= mock-chat-model
-OPENRESPONSES_FILTER ?= basic-response,assistant-phase,response-output-phase-schema,streaming-response,system-prompt,tool-calling,image-input,multi-turn
-
 build:
 	go build -o bin/mock-ai-go ./cmd/mock-ai-go
 
@@ -15,7 +10,7 @@ bench:
 	go test ./internal/chat ./internal/openai -run '^$$' -bench . -benchmem
 
 fmt:
-	gofmt -w $$(find . -name '*.go' -not -path './vendor/*')
+	gofmt -w cmd docs internal tests
 
 run:
 	go run ./cmd/mock-ai-go
@@ -41,8 +36,12 @@ lint:
 
 check: test vet
 
+openresponses-compliance: export OPENRESPONSES_BASE_URL ?= http://127.0.0.1:8080/v1
+openresponses-compliance: export OPENRESPONSES_API_KEY ?= mock-api-key
+openresponses-compliance: export OPENRESPONSES_MODEL ?= mock-chat-model
+openresponses-compliance: export OPENRESPONSES_FILTER ?= basic-response,assistant-phase,response-output-phase-schema,streaming-response,system-prompt,tool-calling,image-input,multi-turn
 openresponses-compliance:
-	cd third_party/openresponses-compliance && bun run test:compliance --base-url "$(OPENRESPONSES_BASE_URL)" --api-key "$(OPENRESPONSES_API_KEY)" --model "$(OPENRESPONSES_MODEL)" --filter "$(OPENRESPONSES_FILTER)"
+	cd third_party/openresponses-compliance && bun run test:compliance --base-url "$$OPENRESPONSES_BASE_URL" --model "$$OPENRESPONSES_MODEL" --filter "$$OPENRESPONSES_FILTER"
 
 docker-build:
 	docker build --tag mock-ai-go:local .

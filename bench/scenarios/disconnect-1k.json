@@ -17,6 +17,8 @@
     "PPROF_ADDR": "127.0.0.1:6060",
     "SSE_DELAY": "50ms",
     "SSE_TOKENS_PER_CHUNK": "1",
-    "MAX_COMPLETION_TOKENS": "4096"
+    "MAX_COMPLETION_TOKENS": "4096",
+    "TEXT_MIN_TOKENS": "0",
+    "TEXT_MAX_TOKENS": "0"
   }
 }

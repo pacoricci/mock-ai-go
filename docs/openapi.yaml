@@ -2,16 +2,16 @@ openapi: 3.0.3
 info:
   title: mock-ai-go API
   description: |
-    Deterministic text generation, synthetic embeddings, and synthetic function
-    calling through OpenAI-compatible APIs and Anthropic Messages.
+    Synthetic text, embeddings, and function calling through OpenAI-compatible
+    APIs and Anthropic Messages.
     SSE defaults to an 800 ms initial delay and 100 ms between content chunks with
     uniform jitter of plus or minus 20 ms. Configure SSE_INITIAL_DELAY, SSE_DELAY,
     and SSE_DELAY_JITTER on the server; set all three to 0s to disable pacing.
     Non-streaming JSON responses do not simulate generation latency.
   version: 1.6.0
 servers:
-  - url: http://localhost:8080
-    description: Local server
+  - url: /
+    description: Server hosting this specification
 paths:
   /v1/embeddings:
     post:
@@ -57,8 +57,9 @@ paths:
       operationId: createAnthropicMessage
       description: |
         Implements the documented Messages subset with the shared model registry.
-        Requires anthropic-version 2023-06-01; beta headers are unsupported.
-        API keys are ignored. The body limit is 1 MiB. Unknown fields are rejected.
+        Requires exactly one anthropic-version header with value 2023-06-01.
+        Nonempty beta headers and unknown JSON fields are rejected.
+        API keys are ignored. The UTF-8 JSON body limit is 1 MiB.
         Text samples 128–512 simulated words by default, capped by max_tokens.
         It stops with end_turn below that limit, or max_tokens when the limit is reached.
         Length bounds are configurable; setting both to zero restores fixed sizes.
@@ -119,6 +120,7 @@ paths:
       summary: Create a chat completion or deterministic function call
       description: |
         Plain text samples 128–512 words by default, capped by the request token limit.
+        The JSON body limit is 1 MiB, including whitespace.
         An explicit seed reproduces length and content across JSON and SSE; without
         a seed, repeated generations may differ. Length bounds are configurable,
         and setting both to zero restores fixed sizes. Tools use nested
@@ -162,7 +164,11 @@ paths:
               schema:
                 type: string
               example: |
-                data: {"id":"chatcmpl-mock-1","object":"chat.completion.chunk","created":1700000000,"model":"mock-chat-model","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}]}
+                data: {"id":"chatcmpl-mock-0123456789abcdef0123456789abcdef-1","object":"chat.completion.chunk","created":1700000000,"model":"mock-chat-model","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}]}
+
+                data: {"id":"chatcmpl-mock-0123456789abcdef0123456789abcdef-1","object":"chat.completion.chunk","created":1700000000,"model":"mock-chat-model","choices":[{"index":0,"delta":{"content":"amber"},"logprobs":null,"finish_reason":null}]}
+
+                data: {"id":"chatcmpl-mock-0123456789abcdef0123456789abcdef-1","object":"chat.completion.chunk","created":1700000000,"model":"mock-chat-model","choices":[{"index":0,"delta":{},"logprobs":null,"finish_reason":"stop"}]}
 
                 data: [DONE]
         '400':
@@ -177,6 +183,7 @@ paths:
       description: |
         Implements the synchronous JSON and SSE text and function-tool subset of Open Responses.
         Plain text samples 128–512 words by default, capped by max_output_tokens.
+        The JSON body limit is 1 MiB, including whitespace.
         JSON and SSE share sampling rules, but separate requests may differ.
         Length bounds are configurable; setting both to zero restores fixed sizes.
 
@@ -206,8 +213,9 @@ paths:
         `store` defaults to true. With `store: false`, no snapshot is saved and the returned
         ID cannot be continued. Malformed IDs and model mismatches return
         `invalid_value`. Well-formed IDs that are absent, expired, evicted, or lost on
-        restart return `previous_response_not_found`. Failed, cancelled, and interrupted
-        streams are not stored. Compaction, retrieval, WebSocket transport, persistence,
+        restart return `previous_response_not_found`. Cancelled requests detected before
+        delivery and responses with reported terminal write failures are not stored.
+        Compaction, retrieval, WebSocket transport, persistence,
         and multi-replica continuation are not implemented.
       operationId: createResponse
       requestBody:
@@ -284,7 +292,7 @@ paths:
                 previous_response_id: null
                 instructions: Be concise.
                 output:
-                  - id: msg-mock-1
+                  - id: msg-mock-0123456789abcdef0123456789abcdef
                     type: message
                     status: completed
                     role: assistant
@@ -331,13 +339,13 @@ paths:
                 output-item events plus `response.function_call_arguments.delta` and
                 `response.function_call_arguments.done`, followed by `response.completed`
                 (or `response.incomplete` for structured text truncated by its token ceiling)
-                and `[DONE]`.
+                and `[DONE]`. The example shows selected events from a text stream.
               example: |
                 event: response.created
                 data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_mock_0123456789abcdef0123456789abcdef","object":"response","status":"in_progress"}}
 
                 event: response.output_text.delta
-                data: {"type":"response.output_text.delta","sequence_number":4,"item_id":"msg-mock-1","output_index":0,"content_index":0,"delta":"amber "}
+                data: {"type":"response.output_text.delta","sequence_number":4,"item_id":"msg-mock-0123456789abcdef0123456789abcdef","output_index":0,"content_index":0,"delta":"amber "}
 
                 event: response.completed
                 data: {"type":"response.completed","sequence_number":9,"response":{"id":"resp_mock_0123456789abcdef0123456789abcdef","object":"response","status":"completed"}}
@@ -1286,7 +1294,7 @@ components:
       properties:
         id:
           type: string
-          pattern: '^msg-mock-'
+          pattern: '^msg-mock-[a-f0-9]{32}$'
         type:
           type: string
           enum:

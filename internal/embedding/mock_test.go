@@ -144,6 +144,9 @@ func TestValidationAndCancellation(t *testing.T) {
 	if _, err := embedding.NewMockModel(" ", 16); err == nil {
 		t.Fatal("accepted blank model")
 	}
+	if _, err := embedding.NewMockModel("embedding-\xff", 16); err == nil {
+		t.Fatal("accepted model ID that cannot be represented in an HTTP request")
+	}
 }
 
 func TestLimitBoundaries(t *testing.T) {

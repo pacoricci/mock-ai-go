@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -40,13 +41,17 @@ type MockModel struct {
 	dimensions int
 }
 
-// NewMockModel constructs a model. Empty id and zero dimensions select defaults.
+// NewMockModel constructs a model with a valid UTF-8 identifier. An empty ID
+// and zero dimensions select defaults.
 func NewMockModel(id string, dimensions int) (*MockModel, error) {
 	if id == "" {
 		id = DefaultModelID
 	}
 	if strings.TrimSpace(id) == "" {
 		return nil, fmt.Errorf("embedding model ID must not be blank")
+	}
+	if !utf8.ValidString(id) {
+		return nil, fmt.Errorf("embedding model ID must be valid UTF-8")
 	}
 	if dimensions == 0 {
 		dimensions = DefaultDimensions

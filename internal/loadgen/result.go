@@ -1,9 +1,10 @@
 package loadgen
 
 import (
+	"math"
 	"runtime"
 	"runtime/debug"
-	"sort"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,7 +48,7 @@ type Environment struct {
 	GitModified  bool   `json:"git_modified,omitempty"`
 }
 
-// LatencySummary contains stream-opening latency percentiles in milliseconds.
+// LatencySummary contains nearest-rank latency percentiles in milliseconds.
 type LatencySummary struct {
 	Count uint64  `json:"count"`
 	Min   float64 `json:"min"`
@@ -57,7 +58,7 @@ type LatencySummary struct {
 	Max   float64 `json:"max"`
 }
 
-// MetricSummary contains periodic samples from the server diagnostics endpoint.
+// MetricSummary summarizes server diagnostics. Delta includes metrics present in both Start and End.
 type MetricSummary struct {
 	URL          string             `json:"url"`
 	Samples      uint64             `json:"samples"`
@@ -131,13 +132,8 @@ func (c *counters) addContentGaps(gaps []time.Duration) {
 	c.mu.Unlock()
 }
 
+// Result consumes the counters after all workers have returned.
 func (c *counters) result(scenario Scenario, startedAt, finishedAt time.Time, elapsed time.Duration, serverMetrics *MetricSummary) Result {
-	c.mu.Lock()
-	latencies := append([]time.Duration(nil), c.openLatencies...)
-	contentGaps := append([]time.Duration(nil), c.contentGaps...)
-	errorSamples := append([]string(nil), c.errorSamples...)
-	c.mu.Unlock()
-
 	result := Result{
 		Scenario:          scenario,
 		Environment:       currentEnvironment(),
@@ -155,32 +151,35 @@ func (c *counters) result(scenario Scenario, startedAt, finishedAt time.Time, el
 		UsageChunks:       c.usageChunks.Load(),
 		InvalidEvents:     c.invalidEvents.Load(),
 		InvalidUsage:      c.invalidUsage.Load(),
-		OpenLatencyMillis: summarizeLatencies(latencies),
-		ContentGapMillis:  summarizeLatencies(contentGaps),
+		OpenLatencyMillis: summarizeLatencies(c.openLatencies),
+		ContentGapMillis:  summarizeLatencies(c.contentGaps),
 		ServerMetrics:     serverMetrics,
-		ErrorSamples:      errorSamples,
+		ErrorSamples:      c.errorSamples,
 	}
 	if elapsed > 0 {
 		result.EventsPerSecond = float64(result.Events) / elapsed.Seconds()
 		result.BytesPerSecond = float64(result.Bytes) / elapsed.Seconds()
 	}
-	if serverMetrics != nil && result.MaxActive > 0 {
-		streams := float64(result.MaxActive)
-		result.MemoryPerStream = &MemoryPerStream{
-			HeapObjectBytes: positiveDelta(serverMetrics, "/memory/classes/heap/objects:bytes") / streams,
-			StackBytes:      positiveDelta(serverMetrics, "/memory/classes/heap/stacks:bytes") / streams,
-			GoResidentBytes: positiveDelta(serverMetrics, derivedGoResidentMetric) / streams,
-		}
-	}
+	result.MemoryPerStream = estimateMemoryPerStream(serverMetrics, result.MaxActive)
 	return result
 }
 
-func positiveDelta(metrics *MetricSummary, name string) float64 {
-	delta := metrics.Peak[name] - metrics.Start[name]
-	if delta < 0 {
-		return 0
+func estimateMemoryPerStream(metrics *MetricSummary, maxActive uint64) *MemoryPerStream {
+	if metrics == nil || metrics.Samples < 2 || maxActive == 0 {
+		return nil
 	}
-	return delta
+	_, hasObjects := metrics.Delta[heapObjectsMetric]
+	_, hasStacks := metrics.Delta[heapStacksMetric]
+	_, hasResident := metrics.Delta[derivedGoResidentMetric]
+	if !hasObjects || !hasStacks || !hasResident {
+		return nil
+	}
+	streams := float64(maxActive)
+	return &MemoryPerStream{
+		HeapObjectBytes: (metrics.Peak[heapObjectsMetric] - metrics.Start[heapObjectsMetric]) / streams,
+		StackBytes:      (metrics.Peak[heapStacksMetric] - metrics.Start[heapStacksMetric]) / streams,
+		GoResidentBytes: (metrics.Peak[derivedGoResidentMetric] - metrics.Start[derivedGoResidentMetric]) / streams,
+	}
 }
 
 func currentEnvironment() Environment {
@@ -206,7 +205,7 @@ func summarizeLatencies(values []time.Duration) LatencySummary {
 	if len(values) == 0 {
 		return LatencySummary{}
 	}
-	sort.Slice(values, func(i, j int) bool { return values[i] < values[j] })
+	slices.Sort(values)
 	return LatencySummary{
 		Count: uint64(len(values)),
 		Min:   milliseconds(values[0]),
@@ -218,8 +217,8 @@ func summarizeLatencies(values []time.Duration) LatencySummary {
 }
 
 func percentile(values []time.Duration, quantile float64) time.Duration {
-	index := int(float64(len(values)-1) * quantile)
-	return values[index]
+	rank := int(math.Ceil(float64(len(values)) * quantile))
+	return values[rank-1]
 }
 
 func milliseconds(value time.Duration) float64 {

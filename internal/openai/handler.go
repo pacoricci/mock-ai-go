@@ -30,7 +30,6 @@ type Handler struct {
 	sequence        atomic.Uint64
 	chatIDNamespace string
 	responseStore   responseStore
-	responseTTL     time.Duration
 	newResponseID   func() (string, error)
 }
 
@@ -48,7 +47,6 @@ func NewHandler(chatModels *chat.Registry, storeOptions ResponseStoreOptions) (*
 		chatModels:      chatModels,
 		mux:             http.NewServeMux(),
 		now:             time.Now,
-		responseTTL:     storeOptions.TTL,
 		newResponseID:   generateResponseID,
 		chatIDNamespace: strings.TrimPrefix(chatIDNamespace, responseIDPrefix),
 	}

@@ -30,7 +30,7 @@ For Responses, put `type`, `name`, `strict`, and `schema` directly inside
 `text.format`, without the `json_schema` wrapper.
 Names use 1–64 ASCII letters, digits, underscores, or hyphens; `description` is
 optional and `strict` defaults to false. Responses echoes the format and ignores
-`text.verbosity`.
+`text.verbosity`. The `text` and `json_object` formats accept only `type`.
 
 `{"type":"json_object"}` generates an object with a string `message` and integer
 `value`. It does not interpret prompt instructions or require the word JSON.
@@ -51,8 +51,9 @@ The root must resolve to a non-nullable object. Supported features are:
   the enum when both are present.
 - `minimum`/`maximum`, `minLength`/`maxLength` (Unicode character counts), and
   nested `anyOf` branches. The generator chooses one supported branch.
-- Acyclic local references beneath `#/$defs/`, including JSON Pointer escapes.
-  Definitions are checked even when unused. Remote and recursive refs are rejected.
+- Acyclic local references beneath `#/$defs/`, including JSON Pointer escapes,
+  URI percent escapes, and array indices. Definitions are checked even when
+  unused. Remote and recursive refs are rejected.
 - Annotations `title`, `description`, `default`, `examples`, and `$schema` are
   accepted as metadata; defaults and examples do not select generated values.
 
@@ -67,9 +68,11 @@ Validation siblings of `$ref` and `anyOf` are unsupported.
 Resource bounds are 64 KiB of encoded schema, depth 32, 4096 compiler node visits
 (including expanded references), 256 properties per object, 256 array items,
 4096 characters per string, 256 enum values or union branches, numeric bounds
-and enum values within +/-1e12, and 1 MiB of generated JSON. Bounds outside
-these limits, contradictory constraints, unknown required properties, malformed
-schemas, and unsupported features return HTTP 400 before SSE starts. Errors
+and enum values within +/-1e12, and 1 MiB of generated JSON. Numeric exponents
+and normalized decimal-point positions must fit a signed 64-bit integer.
+Out-of-range bounds, contradictory constraints, unknown required properties,
+duplicate schema member names, malformed UTF-8, and unsupported features
+return HTTP 400 before SSE starts. Errors
 identify the schema parameter and include a JSON Pointer diagnostic.
 
 ## Budgets and streaming
@@ -99,9 +102,10 @@ optional usage, then `[DONE]`. Responses sends text/part/item done events,
 
 ## Tools and continuation
 
-Formats affect assistant text, not tool arguments, and are validated even if
-tools are selected. Supply the format again after tool results or on continuation;
-it is not inherited or carried into the next digest.
+Formats affect assistant text and are validated even if tools are selected.
+Requests for `json_object` or `json_schema` require a model with structured output
+support, including when the model emits tool calls. Supply the format again
+after tool results or on continuation.
 
 Terminal incomplete Responses are continuable when stored. Their partial output
 contributes to context, but the next generation creates a new document rather

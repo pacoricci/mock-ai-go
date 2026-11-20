@@ -118,6 +118,33 @@ func TestFromEnvAllowsDisablingTextLengthSampling(t *testing.T) {
 	}
 }
 
+func TestFromEnvFitsDefaultTextRangeWithinCompletionLimit(t *testing.T) {
+	t.Setenv("TEXT_MIN_TOKENS", "")
+	t.Setenv("TEXT_MAX_TOKENS", "")
+	t.Setenv("DEFAULT_COMPLETION_TOKENS", "32")
+
+	t.Run("cap intersects the default range", func(t *testing.T) {
+		t.Setenv("MAX_COMPLETION_TOKENS", "256")
+		cfg, err := FromEnv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.MinTextTokens != 128 || cfg.MaxTextTokens != 256 {
+			t.Fatalf("text range = %d..%d, want 128..256", cfg.MinTextTokens, cfg.MaxTextTokens)
+		}
+	})
+	t.Run("cap is below the default range", func(t *testing.T) {
+		t.Setenv("MAX_COMPLETION_TOKENS", "64")
+		cfg, err := FromEnv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.MinTextTokens != 64 || cfg.MaxTextTokens != 64 {
+			t.Fatalf("text range = %d..%d, want 64..64", cfg.MinTextTokens, cfg.MaxTextTokens)
+		}
+	})
+}
+
 func TestFromEnvAllowsDisablingStreamPacing(t *testing.T) {
 	t.Setenv("SSE_DELAY", "0s")
 	t.Setenv("SSE_DELAY_JITTER", "0s")

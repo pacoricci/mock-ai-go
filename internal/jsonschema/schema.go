@@ -5,9 +5,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"math"
-	"slices"
+	"net/url"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -21,7 +22,9 @@ const (
 
 // Error identifies an invalid or unsupported schema at a JSON Pointer path.
 type Error struct {
-	Path    string
+	// Path is the JSON Pointer to the offending part of the schema.
+	Path string
+	// Message describes the unsupported or invalid input.
 	Message string
 }
 
@@ -34,7 +37,7 @@ type Schema struct {
 }
 
 type property struct {
-	name string
+	key  string
 	node *node
 }
 
@@ -45,28 +48,34 @@ type node struct {
 	items      *node
 	branches   []*node
 	values     []json.RawMessage
-	minimum    float64
-	maximum    float64
+	numbers    *numericBounds
 	minSize    int
 	maxSize    int
 }
 
 type compiler struct {
-	root   json.RawMessage
-	strict bool
-	nodes  int
-	active map[string]bool
+	definitions map[string]json.RawMessage
+	strict      bool
+	nodes       int
+	active      map[string]bool
+	targets     map[string]json.RawMessage
 }
 
-// Compile copies raw into an immutable plan. Strict schemas require every object
+// Compile builds a self-contained immutable plan. Strict schemas require every object
 // property to be required and additionalProperties to be false. Recursive refs,
 // unsupported constraints, and schemas exceeding the documented bounds fail.
 func Compile(raw json.RawMessage, strict bool) (*Schema, error) {
 	if len(raw) > maxSchemaBytes {
 		return nil, schemaError("#", "schema exceeds 64 KiB")
 	}
-	c := compiler{root: bytes.Clone(raw), strict: strict, active: make(map[string]bool)}
-	n, err := c.compile(c.root, "#", 0)
+	if !utf8.Valid(raw) {
+		return nil, schemaError("#", "schema must be valid UTF-8")
+	}
+	if !json.Valid(raw) {
+		return nil, schemaError("#", "invalid JSON schema")
+	}
+	c := compiler{strict: strict}
+	n, err := c.compile(bytes.Clone(raw), "#", 0)
 	if err != nil {
 		return nil, err
 	}
@@ -82,16 +91,83 @@ func pointer(path, key string) string {
 	return path + "/" + strings.ReplaceAll(strings.ReplaceAll(key, "~", "~0"), "/", "~1")
 }
 
+// ReadObject reads members in declaration order from an already validated JSON document.
+func readObject(raw json.RawMessage, path string) (map[string]json.RawMessage, []string, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return nil, nil, schemaError(path, "expected an object")
+	}
+	fields := make(map[string]json.RawMessage)
+	var names []string
+	for raw = bytes.TrimSpace(raw[1:]); raw[0] != '}'; {
+		end := stringEnd(raw, 0)
+		name := string(raw[1 : end-1])
+		if strings.ContainsRune(name, '\\') {
+			if err := json.Unmarshal(raw[:end], &name); err != nil {
+				return nil, nil, schemaError(path, "invalid object member name")
+			}
+		}
+		if fields[name] != nil {
+			return nil, nil, schemaError(pointer(path, name), "duplicate member")
+		}
+		raw = bytes.TrimSpace(raw[end:])
+		raw = bytes.TrimSpace(raw[1:])
+		end = valueEnd(raw)
+		fields[name] = raw[:end]
+		names = append(names, name)
+		raw = bytes.TrimSpace(raw[end:])
+		if raw[0] == ',' {
+			raw = bytes.TrimSpace(raw[1:])
+		}
+	}
+	return fields, names, nil
+}
+
+func stringEnd(raw []byte, start int) int {
+	for index := start + 1; ; index++ {
+		switch raw[index] {
+		case '\\':
+			index++
+		case '"':
+			return index + 1
+		}
+	}
+}
+
+func valueEnd(raw []byte) int {
+	switch raw[0] {
+	case '"':
+		return stringEnd(raw, 0)
+	case '{', '[':
+		depth := 1
+		for index := 1; ; index++ {
+			switch raw[index] {
+			case '"':
+				index = stringEnd(raw, index) - 1
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return index + 1
+				}
+			}
+		}
+	default:
+		return bytes.IndexAny(raw, ",]} \t\r\n")
+	}
+}
+
 func (c *compiler) compile(raw json.RawMessage, path string, depth int) (*node, error) {
 	c.nodes++
 	if depth > maxDepth || c.nodes > maxNodes {
 		return nil, schemaError(path, "schema exceeds depth 32 or 4096 expanded nodes")
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
-		return nil, schemaError(path, "expected a schema object")
+	fields, names, err := readObject(raw, path)
+	if err != nil {
+		return nil, err
 	}
-	for key := range fields {
+	for _, key := range names {
 		switch key {
 		case "type", "properties", "required", "additionalProperties", "items", "enum", "const",
 			"anyOf", "$ref", "$defs", "minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems",
@@ -101,30 +177,33 @@ func (c *compiler) compile(raw json.RawMessage, path string, depth int) (*node, 
 		}
 	}
 	if rawDefs, exists := fields["$defs"]; exists {
-		var definitions map[string]json.RawMessage
-		if json.Unmarshal(rawDefs, &definitions) != nil || definitions == nil {
-			return nil, schemaError(pointer(path, "$defs"), "expected an object")
+		defPath := pointer(path, "$defs")
+		definitions, names, err := readObject(rawDefs, defPath)
+		if err != nil {
+			return nil, err
 		}
-		for name, definition := range definitions {
-			if _, err := c.compile(definition, pointer(pointer(path, "$defs"), name), depth+1); err != nil {
+		if depth == 0 {
+			c.definitions = definitions
+		}
+		for _, name := range names {
+			if _, err := c.compile(definitions[name], pointer(defPath, name), depth+1); err != nil {
 				return nil, err
 			}
 		}
 	}
 	if rawRef, exists := fields["$ref"]; exists {
-		return c.reference(fields, rawRef, path, depth)
+		return c.reference(names, rawRef, path, depth)
 	}
 	if branches, exists := fields["anyOf"]; exists {
-		return c.union(fields, branches, path, depth)
+		return c.union(names, branches, path, depth)
 	}
 	n := &node{}
 	if err := n.readType(fields["type"], path); err != nil {
 		return nil, err
 	}
-	if err := checkKeywords(fields, n.kind, path); err != nil {
+	if err := checkKeywords(names, n.kind, path); err != nil {
 		return nil, err
 	}
-	var err error
 	switch n.kind {
 	case "object":
 		err = c.object(n, fields, path, depth)
@@ -136,7 +215,7 @@ func (c *compiler) compile(raw json.RawMessage, path string, depth int) (*node, 
 	case "string":
 		n.minSize, n.maxSize, err = sizeBounds(fields, "minLength", "maxLength", maxString, path)
 	case "integer", "number":
-		err = n.numberBounds(fields, path)
+		n.numbers, err = compileNumericBounds(fields, n.kind, path)
 	}
 	if err != nil {
 		return nil, err
@@ -150,7 +229,7 @@ func (c *compiler) compile(raw json.RawMessage, path string, depth int) (*node, 
 func (n *node) readType(raw json.RawMessage, path string) error {
 	if err := json.Unmarshal(raw, &n.kind); err != nil {
 		var kinds []string
-		if err := json.Unmarshal(raw, &kinds); err != nil || len(kinds) != 2 || !slices.Contains(kinds, "null") || kinds[0] == kinds[1] {
+		if err := json.Unmarshal(raw, &kinds); err != nil || len(kinds) != 2 || kinds[0] == kinds[1] || kinds[0] != "null" && kinds[1] != "null" {
 			return schemaError(pointer(path, "type"), "expected a type or one type plus null")
 		}
 		n.nullable = true
@@ -167,8 +246,8 @@ func (n *node) readType(raw json.RawMessage, path string) error {
 	}
 }
 
-func checkKeywords(fields map[string]json.RawMessage, kind, path string) error {
-	for key := range fields {
+func checkKeywords(names []string, kind, path string) error {
+	for _, key := range names {
 		var expected string
 		switch key {
 		case "properties", "required", "additionalProperties":
@@ -202,69 +281,67 @@ func (c *compiler) object(n *node, fields map[string]json.RawMessage, path strin
 	if c.strict && additional {
 		return schemaError(pointer(path, "additionalProperties"), "strict objects require false")
 	}
-	var required []string
+	var required map[string]bool
 	if raw, exists := fields["required"]; exists {
-		var names []json.RawMessage
-		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &names) != nil {
+		var names []*string
+		if json.Unmarshal(raw, &names) != nil || names == nil {
 			return schemaError(pointer(path, "required"), "expected an array of property names")
 		}
+		required = make(map[string]bool, len(names))
 		for _, name := range names {
-			var text string
-			if bytes.Equal(bytes.TrimSpace(name), []byte("null")) || json.Unmarshal(name, &text) != nil {
+			if name == nil {
 				return schemaError(pointer(path, "required"), "property names must be strings")
 			}
-			required = append(required, text)
+			if required[*name] {
+				return schemaError(pointer(path, "required"), "duplicate required property")
+			}
+			required[*name] = true
 		}
 	}
-	properties := fields["properties"]
-	if properties == nil {
-		properties = json.RawMessage(`{}`)
-	}
-	decoder := json.NewDecoder(bytes.NewReader(properties))
-	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-		return schemaError(pointer(path, "properties"), "expected an object")
-	}
-	seen := make(map[string]bool)
-	for decoder.More() {
-		token, err := decoder.Token()
-		if err != nil {
-			return schemaError(path, "invalid properties")
-		}
-		name, ok := token.(string)
-		if !ok || seen[name] || len(seen) >= 256 {
-			return schemaError(pointer(path, "properties"), "duplicate property or more than 256 properties")
-		}
-		seen[name] = true
-		var raw json.RawMessage
-		if err := decoder.Decode(&raw); err != nil {
-			return schemaError(path, "invalid property schema")
-		}
-		child, err := c.compile(raw, pointer(pointer(path, "properties"), name), depth+1)
+	propertiesPath := pointer(path, "properties")
+	var properties map[string]json.RawMessage
+	var names []string
+	if raw := fields["properties"]; raw != nil {
+		var err error
+		properties, names, err = readObject(raw, propertiesPath)
 		if err != nil {
 			return err
 		}
-		if c.strict && !slices.Contains(required, name) {
+		if len(names) > 256 {
+			return schemaError(propertiesPath, "more than 256 properties")
+		}
+	}
+	for _, name := range names {
+		if c.strict && !required[name] {
 			return schemaError(pointer(path, "required"), "strict objects require every property")
 		}
-		n.properties = append(n.properties, property{name: name, node: child})
-	}
-	seenRequired := make(map[string]bool)
-	for _, name := range required {
-		if !seen[name] || seenRequired[name] {
-			return schemaError(pointer(path, "required"), "unknown or duplicate property")
+		child, err := c.compile(properties[name], pointer(propertiesPath, name), depth+1)
+		if err != nil {
+			return err
 		}
-		seenRequired[name] = true
+		key, _ := json.Marshal(name)
+		n.properties = append(n.properties, property{key: string(key) + ":", node: child})
+	}
+	for name := range required {
+		if properties[name] == nil {
+			return schemaError(pointer(path, "required"), "unknown required property")
+		}
 	}
 	return nil
 }
 
 func sizeBounds(fields map[string]json.RawMessage, minKey, maxKey string, limit int, path string) (int, int, error) {
 	minimum, maximum := 0, limit
-	for key, target := range map[string]*int{minKey: &minimum, maxKey: &maximum} {
-		if raw, exists := fields[key]; exists {
-			if string(raw) == "null" || json.Unmarshal(raw, target) != nil || *target < 0 || *target > limit {
-				return 0, 0, schemaError(pointer(path, key), fmt.Sprintf("expected integer between 0 and %d", limit))
+	for _, bound := range []struct {
+		key   string
+		value *int
+	}{{minKey, &minimum}, {maxKey, &maximum}} {
+		if raw := fields[bound.key]; raw != nil {
+			value, ok := parseSize(string(raw), limit)
+			if !ok {
+				return 0, 0, schemaError(pointer(path, bound.key), fmt.Sprintf("expected integer between 0 and %d", limit))
 			}
+			*bound.value = value
 		}
 	}
 	if minimum > maximum {
@@ -273,66 +350,91 @@ func sizeBounds(fields map[string]json.RawMessage, minKey, maxKey string, limit 
 	return minimum, maximum, nil
 }
 
-func (n *node) numberBounds(fields map[string]json.RawMessage, path string) error {
-	n.minimum, n.maximum = 0, 999
-	for key, target := range map[string]*float64{"minimum": &n.minimum, "maximum": &n.maximum} {
-		if raw, exists := fields[key]; exists {
-			if string(raw) == "null" || json.Unmarshal(raw, target) != nil || math.Abs(*target) > 1e12 {
-				return schemaError(pointer(path, key), "expected a finite number within +/-1e12")
-			}
-		}
-	}
-	if _, exists := fields["minimum"]; !exists {
-		n.minimum = min(n.minimum, n.maximum)
-	}
-	if _, exists := fields["maximum"]; !exists {
-		n.maximum = max(n.maximum, n.minimum)
-	}
-	if n.kind == "integer" {
-		n.minimum, n.maximum = math.Ceil(n.minimum), math.Floor(n.maximum)
-	}
-	if n.minimum > n.maximum {
-		return schemaError(path, "numeric bounds have no supported value")
-	}
-	return nil
-}
-
-func (c *compiler) reference(fields map[string]json.RawMessage, raw json.RawMessage, path string, depth int) (*node, error) {
-	if err := standalone(fields, "$ref", path); err != nil {
+func (c *compiler) reference(names []string, raw json.RawMessage, path string, depth int) (*node, error) {
+	if err := standalone(names, "$ref", path); err != nil {
 		return nil, err
 	}
 	var ref string
-	if json.Unmarshal(raw, &ref) != nil || !strings.HasPrefix(ref, "#/$defs/") {
-		return nil, schemaError(pointer(path, "$ref"), "only local #/$defs/ references are supported")
+	refPath := pointer(path, "$ref")
+	if json.Unmarshal(raw, &ref) != nil || !strings.HasPrefix(ref, "#") {
+		return nil, schemaError(refPath, "only local #/$defs/ references are supported")
 	}
-	if c.active[ref] {
-		return nil, schemaError(pointer(path, "$ref"), "recursive references are unsupported")
+	fragment, err := url.PathUnescape(ref[1:])
+	if err != nil || !utf8.ValidString(fragment) {
+		return nil, schemaError(refPath, "invalid URI fragment escape")
 	}
-	resolved := c.root
-	for _, part := range strings.Split(strings.TrimPrefix(ref, "#/"), "/") {
-		var object map[string]json.RawMessage
+	if !strings.HasPrefix(fragment, "/$defs/") {
+		return nil, schemaError(refPath, "only local #/$defs/ references are supported")
+	}
+	if c.active[fragment] {
+		return nil, schemaError(refPath, "recursive references are unsupported")
+	}
+	target, err := c.resolve(fragment, refPath)
+	if err != nil {
+		return nil, err
+	}
+	if c.active == nil {
+		c.active = make(map[string]bool)
+	}
+	c.active[fragment] = true
+	n, err := c.compile(target, "#"+fragment, depth+1)
+	delete(c.active, fragment)
+	return n, err
+}
+
+func (c *compiler) resolve(fragment, path string) (json.RawMessage, error) {
+	if target := c.targets[fragment]; target != nil {
+		return target, nil
+	}
+	var resolved json.RawMessage
+	for index, part := range strings.Split(strings.TrimPrefix(fragment, "/$defs/"), "/") {
 		for index := 0; index < len(part); index++ {
 			if part[index] == '~' {
 				if index+1 == len(part) || part[index+1] != '0' && part[index+1] != '1' {
-					return nil, schemaError(pointer(path, "$ref"), "invalid JSON Pointer escape")
+					return nil, schemaError(path, "invalid JSON Pointer escape")
 				}
 				index++
 			}
 		}
 		part = strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
-		if json.Unmarshal(resolved, &object) != nil || object[part] == nil {
-			return nil, schemaError(pointer(path, "$ref"), "reference target does not exist")
+		if index == 0 {
+			resolved = c.definitions[part]
+		} else {
+			resolved = pointerChild(resolved, part)
 		}
-		resolved = object[part]
+		if resolved == nil {
+			return nil, schemaError(path, "reference target does not exist")
+		}
 	}
-	c.active[ref] = true
-	n, err := c.compile(resolved, ref, depth+1)
-	delete(c.active, ref)
-	return n, err
+	if c.targets == nil {
+		c.targets = make(map[string]json.RawMessage)
+	}
+	c.targets[fragment] = resolved
+	return resolved, nil
 }
 
-func (c *compiler) union(fields map[string]json.RawMessage, raw json.RawMessage, path string, depth int) (*node, error) {
-	if err := standalone(fields, "anyOf", path); err != nil {
+func pointerChild(raw json.RawMessage, key string) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	switch raw[0] {
+	case '{':
+		var object map[string]json.RawMessage
+		if json.Unmarshal(raw, &object) == nil {
+			return object[key]
+		}
+	case '[':
+		var array []json.RawMessage
+		index, err := strconv.Atoi(key)
+		if err == nil && index >= 0 && strconv.Itoa(index) == key && json.Unmarshal(raw, &array) == nil && index < len(array) {
+			return array[index]
+		}
+	}
+	return nil
+}
+
+func (c *compiler) union(names []string, raw json.RawMessage, path string, depth int) (*node, error) {
+	if err := standalone(names, "anyOf", path); err != nil {
 		return nil, err
 	}
 	var branches []json.RawMessage
@@ -350,8 +452,8 @@ func (c *compiler) union(fields map[string]json.RawMessage, raw json.RawMessage,
 	return n, nil
 }
 
-func standalone(fields map[string]json.RawMessage, keyword, path string) error {
-	for key := range fields {
+func standalone(names []string, keyword, path string) error {
+	for _, key := range names {
 		switch key {
 		case keyword, "$defs", "title", "description", "default", "examples", "$schema":
 		default:

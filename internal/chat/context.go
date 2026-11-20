@@ -73,11 +73,6 @@ func (s ContextState) Digest() uint64 {
 	return s.digest
 }
 
-// Units returns the cumulative item units before the fixed reply overhead.
-func (s ContextState) Units() uint64 {
-	return s.units
-}
-
 // PromptTokens returns the simulated input-token count represented by the state.
 func (s ContextState) PromptTokens() (int, error) {
 	if s.units > uint64(math.MaxInt-replyTokenOverhead) {
@@ -146,9 +141,9 @@ func (s ContextState) AbsorbAssistantText(content string) (ContextState, error) 
 
 // AbsorbToolCalls folds completed model function calls into the state in output order.
 func (s ContextState) AbsorbToolCalls(calls []ToolCall) (ContextState, error) {
-	items := make([]ContextItem, 0, len(calls))
 	for _, call := range calls {
-		items = append(items, ContextItem{
+		var err error
+		s, err = s.Absorb(ContextItem{
 			Type:   ContextItemFunctionCall,
 			CallID: call.CallID,
 			Name:   call.Name,
@@ -157,8 +152,11 @@ func (s ContextState) AbsorbToolCalls(calls []ToolCall) (ContextState, error) {
 				Text: call.Arguments,
 			}},
 		})
+		if err != nil {
+			return ContextState{}, err
+		}
 	}
-	return s.AbsorbAll(items)
+	return s, nil
 }
 
 func isSupportedContextItemType(itemType ContextItemType) bool {
@@ -176,7 +174,7 @@ func isSupportedContextItemType(itemType ContextItemType) bool {
 }
 
 func contextItemUnits(item ContextItem) (uint64, error) {
-	contentBytes := uint64(len(item.Name))
+	contentBytes := uint64(len(item.Name)) + uint64(len(item.CallID))
 	for _, part := range item.Content {
 		if uint64(len(part.Text)) > math.MaxUint64-contentBytes {
 			return 0, fmt.Errorf("%w: context content length overflows uint64", ErrInvalidContextState)
@@ -185,7 +183,7 @@ func contextItemUnits(item ContextItem) (uint64, error) {
 	}
 	contentTokens := uint64(0)
 	if contentBytes > 0 {
-		contentTokens = (contentBytes + bytesPerToken - 1) / bytesPerToken
+		contentTokens = (contentBytes-1)/bytesPerToken + 1
 	}
 	return messageTokenOverhead + contentTokens, nil
 }

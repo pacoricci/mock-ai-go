@@ -3,6 +3,7 @@ package openai
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -38,7 +39,7 @@ func TestMemoryResponseStoreSaveLoadDeleteAndSnapshotLifetime(t *testing.T) {
 	store := newTestMemoryResponseStore(t, ResponseStoreOptions{
 		TTL: time.Hour, MaxEntries: 1, MaxBytes: 100,
 	}, func() time.Time { return now })
-	first := newTestResponseState("first", now, time.Hour, 40)
+	first := newTestResponseState("first", 40)
 	if err := store.Put(first); err != nil {
 		t.Fatalf("Put(first) error = %v", err)
 	}
@@ -47,7 +48,7 @@ func TestMemoryResponseStoreSaveLoadDeleteAndSnapshotLifetime(t *testing.T) {
 		t.Fatalf("Get(first) = (%p, %t, %v), want (%p, true, nil)", loaded, found, err, first)
 	}
 
-	second := newTestResponseState("second", now.Add(time.Second), time.Hour, 40)
+	second := newTestResponseState("second", 40)
 	if err := store.Put(second); err != nil {
 		t.Fatalf("Put(second) error = %v", err)
 	}
@@ -72,7 +73,7 @@ func TestMemoryResponseStoreUsesAbsoluteTTLWithoutRefreshing(t *testing.T) {
 	store := newTestMemoryResponseStore(t, ResponseStoreOptions{
 		TTL: time.Minute, MaxEntries: 4, MaxBytes: 1_000,
 	}, func() time.Time { return now })
-	state := newTestResponseState("expires", now, time.Minute, 40)
+	state := newTestResponseState("expires", 40)
 	if err := store.Put(state); err != nil {
 		t.Fatalf("Put() error = %v", err)
 	}
@@ -95,14 +96,14 @@ func TestMemoryResponseStoreEvictsFIFOByEntryAndByteLimits(t *testing.T) {
 		TTL: time.Hour, MaxEntries: 2, MaxBytes: 1_000,
 	}, func() time.Time { return now })
 	for _, id := range []string{"one", "two"} {
-		if err := entryStore.Put(newTestResponseState(id, now, time.Hour, 40)); err != nil {
+		if err := entryStore.Put(newTestResponseState(id, 40)); err != nil {
 			t.Fatalf("Put(%q) error = %v", id, err)
 		}
 	}
 	if _, _, err := entryStore.Get("one"); err != nil {
 		t.Fatalf("Get(one) error = %v", err)
 	}
-	if err := entryStore.Put(newTestResponseState("three", now, time.Hour, 40)); err != nil {
+	if err := entryStore.Put(newTestResponseState("three", 40)); err != nil {
 		t.Fatalf("Put(three) error = %v", err)
 	}
 	assertStorePresence(t, entryStore, map[string]bool{"one": false, "two": true, "three": true})
@@ -110,10 +111,10 @@ func TestMemoryResponseStoreEvictsFIFOByEntryAndByteLimits(t *testing.T) {
 	byteStore := newTestMemoryResponseStore(t, ResponseStoreOptions{
 		TTL: time.Hour, MaxEntries: 10, MaxBytes: 100,
 	}, func() time.Time { return now })
-	if err := byteStore.Put(newTestResponseState("one", now, time.Hour, 60)); err != nil {
+	if err := byteStore.Put(newTestResponseState("one", 60)); err != nil {
 		t.Fatalf("Put(one) error = %v", err)
 	}
-	if err := byteStore.Put(newTestResponseState("two", now, time.Hour, 60)); err != nil {
+	if err := byteStore.Put(newTestResponseState("two", 60)); err != nil {
 		t.Fatalf("Put(two) error = %v", err)
 	}
 	assertStorePresence(t, byteStore, map[string]bool{"one": false, "two": true})
@@ -126,13 +127,28 @@ func TestMemoryResponseStoreRejectsOversizedRecord(t *testing.T) {
 	store := newTestMemoryResponseStore(t, ResponseStoreOptions{
 		TTL: time.Hour, MaxEntries: 10, MaxBytes: 100,
 	}, func() time.Time { return now })
-	err := store.Put(newTestResponseState("oversized", now, time.Hour, 101))
+	err := store.Put(newTestResponseState("oversized", 101))
 	if !errors.Is(err, errResponseStateTooLarge) {
 		t.Fatalf("Put(oversized) error = %v, want %v", err, errResponseStateTooLarge)
 	}
 	if len(store.records) != 0 || store.totalBytes != 0 {
 		t.Fatalf("store retained oversized record: entries=%d bytes=%d", len(store.records), store.totalBytes)
 	}
+}
+
+func TestMemoryResponseStoreEvictsBeforeByteCounterCanOverflow(t *testing.T) {
+	t.Parallel()
+
+	store := newTestMemoryResponseStore(t, ResponseStoreOptions{
+		TTL: time.Hour, MaxEntries: 2, MaxBytes: math.MaxInt64,
+	}, time.Now)
+	if err := store.Put(newTestResponseState("one", math.MaxInt64)); err != nil {
+		t.Fatalf("Put(one) error = %v", err)
+	}
+	if err := store.Put(newTestResponseState("two", 1)); err != nil {
+		t.Fatalf("Put(two) error = %v", err)
+	}
+	assertStorePresence(t, store, map[string]bool{"one": false, "two": true})
 }
 
 func TestMemoryResponseStorePurgesExpiredEntriesOnPut(t *testing.T) {
@@ -142,11 +158,11 @@ func TestMemoryResponseStorePurgesExpiredEntriesOnPut(t *testing.T) {
 	store := newTestMemoryResponseStore(t, ResponseStoreOptions{
 		TTL: time.Minute, MaxEntries: 2, MaxBytes: 100,
 	}, func() time.Time { return now })
-	if err := store.Put(newTestResponseState("expired", now, time.Minute, 60)); err != nil {
+	if err := store.Put(newTestResponseState("expired", 60)); err != nil {
 		t.Fatalf("Put(expired) error = %v", err)
 	}
 	now = now.Add(time.Minute)
-	if err := store.Put(newTestResponseState("current", now, time.Minute, 60)); err != nil {
+	if err := store.Put(newTestResponseState("current", 60)); err != nil {
 		t.Fatalf("Put(current) error = %v", err)
 	}
 	assertStorePresence(t, store, map[string]bool{"expired": false, "current": true})
@@ -167,7 +183,7 @@ func TestMemoryResponseStoreSupportsConcurrentAccess(t *testing.T) {
 		go func() {
 			defer wait.Done()
 			id := fmt.Sprintf("response-%d", index)
-			if err := store.Put(newTestResponseState(id, now, time.Hour, 64)); err != nil {
+			if err := store.Put(newTestResponseState(id, 64)); err != nil {
 				errorsChannel <- err
 				return
 			}
@@ -201,13 +217,12 @@ func newTestMemoryResponseStore(
 	return store
 }
 
-func newTestResponseState(id string, completedAt time.Time, ttl time.Duration, logicalBytes int64) *responseState {
+func newTestResponseState(id string, logicalBytes int64) *responseState {
 	return &responseState{
 		ID:                   id,
 		Model:                "mock-chat-model",
 		EmittedFunctionCalls: map[string]struct{}{},
 		FinalContext:         chat.NewContextState(),
-		ExpiresAt:            completedAt.Add(ttl),
 		LogicalBytes:         logicalBytes,
 	}
 }

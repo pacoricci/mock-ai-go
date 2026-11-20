@@ -4,6 +4,7 @@ package loadgen
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ const (
 	ProtocolResponses Protocol = "responses"
 )
 
+// String formats the duration using Go's duration syntax.
 func (d Duration) String() string {
 	return time.Duration(d).String()
 }
@@ -96,6 +98,9 @@ func (s Scenario) Validate() error {
 	}
 	if time.Duration(s.Duration) <= 0 {
 		return fmt.Errorf("duration must be positive")
+	}
+	if time.Duration(s.RampUp) > math.MaxInt64-time.Duration(s.Duration) {
+		return fmt.Errorf("ramp_up plus duration exceeds the maximum duration")
 	}
 	if time.Duration(s.ConnectionLifetime) < 0 {
 		return fmt.Errorf("connection_lifetime must not be negative")

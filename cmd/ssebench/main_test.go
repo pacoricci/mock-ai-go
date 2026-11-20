@@ -107,6 +107,7 @@ func TestCommandUsage(t *testing.T) {
 		{name: "help", args: []string{"-h"}},
 		{name: "missing scenario", code: 2},
 		{name: "unknown flag", args: []string{"-unknown"}, code: 2},
+		{name: "positional argument", args: []string{"-scenario", "scenario.json", "extra"}, code: 2},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -115,6 +116,37 @@ func TestCommandUsage(t *testing.T) {
 			}
 			if stdout.Len() != 0 || stderr.Len() == 0 {
 				t.Fatalf("unexpected usage output: stdout=%q stderr=%q", stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
+func TestCommandValidatesScenarioFileAndReportsInterruptedRun(t *testing.T) {
+	t.Parallel()
+
+	const scenario = `{"name":"interrupted","url":"http://127.0.0.1:8080/v1/chat/completions","connections":1,"duration":"1s","request":{"model":"mock-chat-model","max_completion_tokens":8}}`
+	for _, test := range []struct {
+		name string
+		tail string
+		want string
+	}{
+		{name: "extra document", tail: ` {}`, want: "exactly one scenario JSON document"},
+		{name: "trailing garbage", tail: ` garbage`, want: "exactly one scenario JSON document"},
+		{name: "interrupted", want: "scenario interrupted"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "scenario.json")
+			if err := os.WriteFile(path, []byte(scenario+test.tail), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			var stdout, stderr bytes.Buffer
+			if code := runCommand(ctx, []string{"-scenario", path}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), test.want) {
+				t.Fatalf("exit code = %d, stderr = %q, want failure containing %q", code, stderr.String(), test.want)
+			}
+			if test.tail == "" && !json.Valid(stdout.Bytes()) {
+				t.Fatalf("interrupted run did not write its partial result: %q", stdout.String())
 			}
 		})
 	}

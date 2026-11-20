@@ -3,47 +3,49 @@ package loadgen
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
-	"sync"
 	"time"
 )
 
 const metricSampleInterval = time.Second
 
-const derivedGoResidentMetric = "/derived/go-memory-resident-estimate:bytes"
+const (
+	heapObjectsMetric       = "/memory/classes/heap/objects:bytes"
+	heapStacksMetric        = "/memory/classes/heap/stacks:bytes"
+	totalMemoryMetric       = "/memory/classes/total:bytes"
+	releasedMemoryMetric    = "/memory/classes/heap/released:bytes"
+	derivedGoResidentMetric = "/derived/go-memory-resident-estimate:bytes"
+)
 
+// The collector is used serially, with the caller waiting for run to exit before the final scrape.
 type metricCollector struct {
-	url    string
-	client *http.Client
-
-	mu      sync.Mutex
-	samples []map[string]float64
-	errors  uint64
+	client  *http.Client
+	metrics MetricSummary
 }
 
 func newMetricCollector(url string) *metricCollector {
 	return &metricCollector{
-		url:    url,
-		client: &http.Client{Timeout: 2 * time.Second},
+		client:  &http.Client{Timeout: 2 * time.Second},
+		metrics: MetricSummary{URL: url},
 	}
 }
 
 func (c *metricCollector) initialSample(ctx context.Context) error {
-	if c.url == "" {
+	if c.metrics.URL == "" {
 		return nil
 	}
-	values, err := c.scrape(ctx)
-	if err != nil {
+	if err := c.sample(ctx); err != nil {
 		return fmt.Errorf("scrape initial server metrics: %w", err)
 	}
-	c.samples = append(c.samples, values)
 	return nil
 }
 
 func (c *metricCollector) run(ctx context.Context, done chan<- struct{}) {
 	defer close(done)
-	if c.url == "" {
+	if c.metrics.URL == "" {
 		return
 	}
 	ticker := time.NewTicker(metricSampleInterval)
@@ -51,7 +53,9 @@ func (c *metricCollector) run(ctx context.Context, done chan<- struct{}) {
 	for {
 		select {
 		case <-ticker.C:
-			c.sample(ctx)
+			if err := c.sample(ctx); err != nil && !errors.Is(err, ctx.Err()) {
+				c.metrics.ScrapeErrors++
+			}
 		case <-ctx.Done():
 			return
 		}
@@ -59,27 +63,36 @@ func (c *metricCollector) run(ctx context.Context, done chan<- struct{}) {
 }
 
 func (c *metricCollector) finalSample() {
-	if c.url == "" {
+	if c.metrics.URL == "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	c.sample(ctx)
+	if err := c.sample(context.Background()); err != nil {
+		c.metrics.ScrapeErrors++
+	}
 }
 
-func (c *metricCollector) sample(ctx context.Context) {
+func (c *metricCollector) sample(ctx context.Context) error {
 	values, err := c.scrape(ctx)
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if err != nil {
-		c.errors++
-		return
+		return err
 	}
-	c.samples = append(c.samples, values)
+	if c.metrics.Samples == 0 {
+		c.metrics.Start = values
+		c.metrics.Peak = maps.Clone(values)
+	} else {
+		for name, value := range values {
+			if peak, ok := c.metrics.Peak[name]; !ok || value > peak {
+				c.metrics.Peak[name] = value
+			}
+		}
+	}
+	c.metrics.End = values
+	c.metrics.Samples++
+	return nil
 }
 
 func (c *metricCollector) scrape(ctx context.Context) (map[string]float64, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.metrics.URL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -100,52 +113,27 @@ func (c *metricCollector) scrape(ctx context.Context) (map[string]float64, error
 	if len(snapshot.Values) == 0 {
 		return nil, fmt.Errorf("empty metric snapshot")
 	}
-	if total, ok := snapshot.Values["/memory/classes/total:bytes"]; ok {
-		released := snapshot.Values["/memory/classes/heap/released:bytes"]
+	total, hasTotal := snapshot.Values[totalMemoryMetric]
+	released, hasReleased := snapshot.Values[releasedMemoryMetric]
+	if hasTotal && hasReleased {
 		snapshot.Values[derivedGoResidentMetric] = total - released
 	}
 	return snapshot.Values, nil
 }
 
 func (c *metricCollector) summary() *MetricSummary {
-	if c.url == "" {
+	if c.metrics.URL == "" {
 		return nil
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(c.samples) == 0 {
-		return &MetricSummary{URL: c.url, ScrapeErrors: c.errors}
+	summary := c.metrics
+	if summary.Samples == 1 {
+		summary.End = maps.Clone(summary.End)
 	}
-
-	start := cloneMetrics(c.samples[0])
-	end := cloneMetrics(c.samples[len(c.samples)-1])
-	peak := cloneMetrics(c.samples[0])
-	for _, sample := range c.samples[1:] {
-		for name, value := range sample {
-			if value > peak[name] {
-				peak[name] = value
-			}
+	summary.Delta = make(map[string]float64, len(summary.End))
+	for name, value := range summary.End {
+		if baseline, ok := summary.Start[name]; ok {
+			summary.Delta[name] = value - baseline
 		}
 	}
-	delta := make(map[string]float64, len(end))
-	for name, value := range end {
-		delta[name] = value - start[name]
-	}
-	return &MetricSummary{
-		URL:          c.url,
-		Samples:      uint64(len(c.samples)),
-		Start:        start,
-		End:          end,
-		Peak:         peak,
-		Delta:        delta,
-		ScrapeErrors: c.errors,
-	}
-}
-
-func cloneMetrics(source map[string]float64) map[string]float64 {
-	clone := make(map[string]float64, len(source))
-	for name, value := range source {
-		clone[name] = value
-	}
-	return clone
+	return &summary
 }

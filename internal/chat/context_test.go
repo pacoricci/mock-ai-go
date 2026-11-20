@@ -1,6 +1,9 @@
 package chat
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestContextStateAbsorbsOrderedConversationItems(t *testing.T) {
 	t.Parallel()
@@ -79,5 +82,31 @@ func TestContextStateAbsorbsOrderedConversationItems(t *testing.T) {
 	}
 	if gotPromptTokens != wantPromptTokens {
 		t.Fatalf("PromptTokens() = %d, want %d", gotPromptTokens, wantPromptTokens)
+	}
+}
+
+func TestContextUsageIncludesToolCallIDs(t *testing.T) {
+	t.Parallel()
+
+	callID := "call_" + strings.Repeat("fixture", 4)
+	state, err := NewContextState().AbsorbToolCalls([]ToolCall{{
+		CallID: callID, Name: "lookup", Arguments: `{"city":"Rome"}`,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err = state.Absorb(ContextItem{
+		Type: ContextItemFunctionCallOutput, CallID: callID,
+		Content: []ContextContent{{Type: "output", Text: "sunny"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := replyTokenOverhead + 2*messageTokenOverhead +
+		estimateTextTokens(callID+"lookup"+`{"city":"Rome"}`) + estimateTextTokens(callID+"sunny")
+	got, err := state.PromptTokens()
+	if err != nil || got != want {
+		t.Fatalf("PromptTokens() = %d, %v, want %d", got, err, want)
 	}
 }

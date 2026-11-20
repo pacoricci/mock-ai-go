@@ -9,8 +9,6 @@
   "request": {
     "model": "mock-chat-model",
     "prompt": "Write one sentence about a deterministic amber orbit.",
-    "max_completion_tokens": 64,
-    "seed": 42,
-    "include_usage": true
+    "max_completion_tokens": 64
   }
 }

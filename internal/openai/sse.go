@@ -84,8 +84,11 @@ func (h *Handler) streamChatCompletion(
 	})
 	if err != nil {
 		if !started && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			writeChatModelError(w, err)
+			writeChatModelError(w, request, err)
 		}
+		return
+	}
+	if r.Context().Err() != nil {
 		return
 	}
 	if err := start(); err != nil {
@@ -131,14 +134,10 @@ func (e *sseEncoder) writeContent(content []byte) error {
 	return e.endEvent()
 }
 
-func (e *sseEncoder) writeFinish() error {
-	return e.writeFinishReason("stop")
-}
-
 func (e *sseEncoder) writeFinishReason(reason string) error {
 	e.beginEvent()
 	e.buffer = append(e.buffer, `[{"index":0,"delta":{},"logprobs":null,"finish_reason":`...)
-	e.buffer = strconv.AppendQuote(e.buffer, reason)
+	e.buffer = appendJSONStringBytes(e.buffer, []byte(reason))
 	e.buffer = append(e.buffer, '}', ']')
 	e.appendNullUsage()
 	return e.endEvent()
@@ -156,17 +155,13 @@ func (e *sseEncoder) writeUsage(usage chatCompletionUsage) error {
 	return e.endEvent()
 }
 
-func (e *sseEncoder) writeDone() error {
-	return e.sseWriter.writeDone()
-}
-
 func (e *sseEncoder) beginEvent() {
 	e.buffer = append(e.buffer[:0], `data: {"id":`...)
-	e.buffer = strconv.AppendQuote(e.buffer, e.metadata.ID)
+	e.buffer = appendJSONStringBytes(e.buffer, []byte(e.metadata.ID))
 	e.buffer = append(e.buffer, `,"object":"chat.completion.chunk","created":`...)
 	e.buffer = strconv.AppendInt(e.buffer, e.metadata.Created, 10)
 	e.buffer = append(e.buffer, `,"model":`...)
-	e.buffer = strconv.AppendQuote(e.buffer, e.metadata.Model)
+	e.buffer = appendJSONStringBytes(e.buffer, []byte(e.metadata.Model))
 	e.buffer = append(e.buffer, `,"choices":`...)
 }
 

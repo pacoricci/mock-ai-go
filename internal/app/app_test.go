@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -119,6 +120,83 @@ func TestRun(t *testing.T) {
 
 	if got := output.String(); !strings.HasPrefix(got, "test-app listening on 127.0.0.1:") {
 		t.Fatalf("Run() output = %q", got)
+	}
+}
+
+func TestShutdownStopsAcceptingDiagnosticsWhileHTTPDrains(t *testing.T) {
+	server, err := Start(io.Discard, config.Config{
+		Name:                    "test-app",
+		HTTPAddress:             "127.0.0.1:0",
+		PPROFAddress:            "127.0.0.1:0",
+		ModelID:                 "mock-chat-model",
+		DefaultCompletionTokens: 2,
+		MaxCompletionTokens:     64,
+		StreamTokensPerChunk:    1,
+		StreamDelay:             10 * time.Second,
+		ResponseStoreTTL:        time.Hour,
+		ResponseStoreMaxEntries: 1_000,
+		ResponseStoreMaxBytes:   8 << 20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = server.Shutdown(ctx)
+	})
+
+	streamContext, cancelStream := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancelStream()
+	request, err := http.NewRequestWithContext(streamContext, http.MethodPost,
+		"http://"+server.HTTPAddress()+"/v1/chat/completions",
+		strings.NewReader(`{"model":"mock-chat-model","messages":[{"role":"user","content":"Hello"}],"stream":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{}
+	stream, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stream.Body.Close() }()
+	if stream.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("expected an open event stream, got %s", stream.Status)
+	}
+
+	shutdownContext, cancelShutdown := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancelShutdown()
+	shutdownDone := make(chan error, 1)
+	go func() {
+		shutdownDone <- server.Shutdown(shutdownContext)
+	}()
+
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		conn, err := (&net.Dialer{}).DialContext(shutdownContext, "tcp", server.DiagnosticsAddress())
+		if err != nil {
+			break
+		}
+		_ = conn.Close()
+		select {
+		case <-shutdownContext.Done():
+			t.Fatal("diagnostics kept accepting connections while the HTTP stream drained")
+		case <-ticker.C:
+		}
+	}
+	if shutdownContext.Err() != nil {
+		t.Fatal("diagnostics kept accepting connections while the HTTP stream drained")
+	}
+	select {
+	case err := <-shutdownDone:
+		t.Fatalf("shutdown returned while an HTTP stream was still active: %v", err)
+	default:
+	}
+
+	cancelStream()
+	if err := <-shutdownDone; err != nil {
+		t.Fatalf("shutdown after cancelling HTTP stream: %v", err)
 	}
 }
 

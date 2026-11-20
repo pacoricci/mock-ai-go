@@ -126,7 +126,9 @@ func decodeFunctionToolParameters(raw json.RawMessage, toolIndex int) (map[strin
 		)
 	}
 	var parameters map[string]any
-	if err := json.Unmarshal(trimmed, &parameters); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.UseNumber()
+	if err := decoder.Decode(&parameters); err != nil {
 		return nil, newResponseRequestError(
 			"Function tool parameters must be a valid JSON Schema object",
 			fmt.Sprintf("tools.%d.parameters", toolIndex),

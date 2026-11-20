@@ -128,21 +128,15 @@ func Run(ctx context.Context, output io.Writer, cfg config.Config) error {
 	}
 
 	select {
-	case err := <-server.Done():
-		shutdownContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if shutdownErr := server.Shutdown(shutdownContext); shutdownErr != nil && err == nil {
-			return fmt.Errorf("shutdown servers: %w", shutdownErr)
-		}
-		return err
+	case err = <-server.Done():
 	case <-ctx.Done():
-		shutdownContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := server.Shutdown(shutdownContext); err != nil {
-			return fmt.Errorf("shutdown servers: %w", err)
-		}
-		return nil
 	}
+	shutdownContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if shutdownErr := server.Shutdown(shutdownContext); shutdownErr != nil {
+		return errors.Join(err, fmt.Errorf("shutdown servers: %w", shutdownErr))
+	}
+	return err
 }
 
 // HTTPAddress returns the resolved public API listener address.
@@ -167,10 +161,14 @@ func (s *Server) Done() <-chan error {
 
 // Shutdown gracefully stops every listener owned by the server.
 func (s *Server) Shutdown(ctx context.Context) error {
-	return errors.Join(
-		s.httpServer.Shutdown(ctx),
-		shutdownDiagnosticsWithContext(ctx, s.diagnosticsServer),
-	)
+	if s.diagnosticsServer == nil {
+		return s.httpServer.Shutdown(ctx)
+	}
+	diagnosticsDone := make(chan error, 1)
+	go func() {
+		diagnosticsDone <- s.diagnosticsServer.Shutdown(ctx)
+	}()
+	return errors.Join(s.httpServer.Shutdown(ctx), <-diagnosticsDone)
 }
 
 func (s *Server) observe(httpDone <-chan error) {
@@ -213,11 +211,4 @@ func shutdownDiagnostics(server *diagnostics.Server) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = server.Shutdown(ctx)
-}
-
-func shutdownDiagnosticsWithContext(ctx context.Context, server *diagnostics.Server) error {
-	if server == nil {
-		return nil
-	}
-	return server.Shutdown(ctx)
 }

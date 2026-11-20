@@ -22,7 +22,7 @@ type ResponseStoreOptions struct {
 	MaxBytes int64
 }
 
-// responseState holds only what a continuation reads: the model check, the
+// A responseState holds only what a continuation reads: the model check, the
 // aggregate context, and the call IDs that later function outputs may answer.
 // Input and output content are not retained.
 type responseState struct {
@@ -30,11 +30,10 @@ type responseState struct {
 	Model                string
 	EmittedFunctionCalls map[string]struct{}
 	FinalContext         chat.ContextState
-	ExpiresAt            time.Time
 	LogicalBytes         int64
 }
 
-// responseStore takes ownership of immutable responseState values passed to Put.
+// A responseStore takes ownership of immutable responseState values passed to Put.
 // Values returned by Get are read-only and remain valid after later eviction.
 type responseStore interface {
 	Get(id string) (*responseState, bool, error)
@@ -45,15 +44,16 @@ type responseStore interface {
 type memoryResponseStore struct {
 	mu         sync.Mutex
 	records    map[string]*memoryResponseStoreEntry
-	order      *list.List
+	order      list.List
 	totalBytes int64
 	options    ResponseStoreOptions
 	now        func() time.Time
 }
 
 type memoryResponseStoreEntry struct {
-	state   *responseState
-	element *list.Element
+	state     *responseState
+	element   *list.Element
+	expiresAt time.Time
 }
 
 func newMemoryResponseStore(options ResponseStoreOptions, now func() time.Time) (*memoryResponseStore, error) {
@@ -71,7 +71,6 @@ func newMemoryResponseStore(options ResponseStoreOptions, now func() time.Time) 
 	}
 	return &memoryResponseStore{
 		records: make(map[string]*memoryResponseStoreEntry),
-		order:   list.New(),
 		options: options,
 		now:     now,
 	}, nil
@@ -85,7 +84,7 @@ func (s *memoryResponseStore) Get(id string) (*responseState, bool, error) {
 	if !found {
 		return nil, false, nil
 	}
-	if !s.now().Before(entry.state.ExpiresAt) {
+	if !s.now().Before(entry.expiresAt) {
 		s.remove(entry)
 		return nil, false, nil
 	}
@@ -106,19 +105,18 @@ func (s *memoryResponseStore) Put(state *responseState) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.purgeExpired(s.now())
+	now := s.now()
+	s.purgeExpired(now)
 	if existing, found := s.records[state.ID]; found {
 		s.remove(existing)
 	}
-	for len(s.records) >= s.options.MaxEntries || s.totalBytes+state.LogicalBytes > s.options.MaxBytes {
-		oldest := s.order.Front()
-		if oldest == nil {
-			break
-		}
-		s.remove(s.records[oldest.Value.(string)])
+	for len(s.records) >= s.options.MaxEntries || s.totalBytes > s.options.MaxBytes-state.LogicalBytes {
+		s.remove(s.order.Front().Value.(*memoryResponseStoreEntry))
 	}
-	element := s.order.PushBack(state.ID)
-	s.records[state.ID] = &memoryResponseStoreEntry{state: state, element: element}
+	// Assign expiry under the lock so its order matches FIFO insertion.
+	entry := &memoryResponseStoreEntry{state: state, expiresAt: now.Add(s.options.TTL)}
+	entry.element = s.order.PushBack(entry)
+	s.records[state.ID] = entry
 	s.totalBytes += state.LogicalBytes
 	return nil
 }
@@ -135,8 +133,8 @@ func (s *memoryResponseStore) Delete(id string) error {
 
 func (s *memoryResponseStore) purgeExpired(now time.Time) {
 	for element := s.order.Front(); element != nil; element = s.order.Front() {
-		entry := s.records[element.Value.(string)]
-		if now.Before(entry.state.ExpiresAt) {
+		entry := element.Value.(*memoryResponseStoreEntry)
+		if now.Before(entry.expiresAt) {
 			return
 		}
 		s.remove(entry)

@@ -151,6 +151,35 @@ func TestHandlerRejectsUnsupportedMethod(t *testing.T) {
 	}
 }
 
+func TestRequestBodyLimitIncludesTrailingWhitespace(t *testing.T) {
+	t.Parallel()
+
+	body := `{"model":"mock-chat-model","messages":[{"role":"user","content":"Hello"}]}`
+	atLimit := body + strings.Repeat(" ", maxRequestBytes-len(body))
+	handler := newTestHandler(t, &testChatModel{
+		info:     testModelInfo(),
+		response: chat.Response{Content: "mock response"},
+	})
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(atLimit)))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("body at the limit returned %d", recorder.Code)
+	}
+
+	recorder = httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(atLimit+" ")))
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("body over the limit returned %d", recorder.Code)
+	}
+	var response errorResponse
+	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Error.Message != "Request body is too large" {
+		t.Fatalf("unexpected error: %q", response.Error.Message)
+	}
+}
+
 func TestNewHandlerRejectsNilRegistry(t *testing.T) {
 	t.Parallel()
 

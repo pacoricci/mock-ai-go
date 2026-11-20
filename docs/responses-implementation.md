@@ -46,9 +46,16 @@ models without the capability reject structured requests with HTTP 400.
 
 Truncation produces a normal terminal incomplete result. Its actual output
 contributes to stored context; the format is not inherited. Snapshots retain
-digests and estimates, not text. Store complete/incomplete state before sending
-the terminal SSE event, and remove it if delivery fails. Cancellation and failed
-streams must never leave a continuable snapshot.
+digests and estimates, not text. Their TTL starts at insertion, immediately
+before terminal delivery. Check for request cancellation before delivery and
+remove the snapshot if the JSON write or terminal SSE write or flush fails.
 
 HTTP continuation and SSE tests cover instruction lifetime, tool accounting,
 JSON/SSE agreement, and terminal-write failure.
+
+## Streaming errors
+
+The pinned Open Responses schema requires an `error` object on the streaming
+`error` event. The pinned OpenAI Go SDK defines top-level fields for this event.
+Its stream iterator consumes the nested error and returns a `StreamError` before
+the caller can read the subsequent `response.failed` event.

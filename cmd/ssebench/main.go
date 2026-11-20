@@ -35,6 +35,10 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		}
 		return 2
 	}
+	if flags.NArg() > 0 {
+		_, _ = fmt.Fprintf(stderr, "unexpected argument %q\n", flags.Arg(0))
+		return 2
+	}
 
 	if *scenarioPath == "" {
 		_, _ = fmt.Fprintln(stderr, "-scenario is required")
@@ -47,7 +51,13 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return 1
 	}
 	var scenario loadgen.Scenario
-	err = json.NewDecoder(scenarioFile).Decode(&scenario)
+	decoder := json.NewDecoder(scenarioFile)
+	err = decoder.Decode(&scenario)
+	if err == nil {
+		if trailingErr := decoder.Decode(&json.RawMessage{}); !errors.Is(trailingErr, io.EOF) {
+			err = errors.New("expected exactly one scenario JSON document")
+		}
+	}
 	_ = scenarioFile.Close()
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "decode scenario: %v\n", err)
@@ -80,6 +90,10 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	}
 	if err := writeSummary(stderr, result); err != nil {
 		_, _ = fmt.Fprintf(stderr, "write summary: %v\n", err)
+		return 1
+	}
+	if err := ctx.Err(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "scenario interrupted: %v\n", err)
 		return 1
 	}
 

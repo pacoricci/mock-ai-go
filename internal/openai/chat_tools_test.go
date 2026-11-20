@@ -63,6 +63,47 @@ func TestChatToolValidation(t *testing.T) {
 	}
 }
 
+func TestChatToolArgumentsPreserveLargeNumericConstants(t *testing.T) {
+	t.Parallel()
+
+	chatModel, err := chat.NewMockModel("mock", chat.MockOptions{
+		DefaultCompletionTokens: 32, MaxCompletionTokens: 64, StreamTokensPerChunk: 4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const body = `{
+		"model":"mock",
+		"messages":[{"role":"user","content":"Look up the recorded event."}],
+		"tool_choice":"required",
+		"tools":[{"type":"function","function":{
+			"name":"lookup_event",
+			"parameters":{
+				"type":"object",
+				"properties":{"event":{"const":9007199254740993},"account":{"enum":[9223372036854775807]}},
+				"required":["event","account"]
+			}
+		}}]
+	}`
+	recorder := httptest.NewRecorder()
+	newTestHandler(t, chatModel).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var result chatCompletionResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Choices) != 1 || len(result.Choices[0].Message.ToolCalls) != 1 {
+		t.Fatalf("expected one tool call: %s", recorder.Body.String())
+	}
+	got := result.Choices[0].Message.ToolCalls[0].Function.Arguments
+	const want = `{"account":9223372036854775807,"event":9007199254740993}`
+	if got != want {
+		t.Fatalf("tool arguments = %s, want %s", got, want)
+	}
+}
+
 type cancelToolWriter struct {
 	*httptest.ResponseRecorder
 	cancel context.CancelFunc

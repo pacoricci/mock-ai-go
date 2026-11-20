@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"syscall"
 
 	"github.com/pacoricci/mock-ai-go/internal/app"
 	"github.com/pacoricci/mock-ai-go/internal/config"
@@ -20,7 +21,7 @@ func main() {
 
 // run keeps deferred cleanup inside a function that returns before os.Exit.
 func run() error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	cfg, err := config.FromEnv()

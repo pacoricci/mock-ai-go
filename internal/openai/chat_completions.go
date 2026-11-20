@@ -79,6 +79,11 @@ func (h *Handler) createChatCompletion(w http.ResponseWriter, r *http.Request) {
 		writeResponseRequestError(w, formatError)
 		return
 	}
+	generation, requestError := bindTextGeneration(chatModel, format)
+	if requestError != nil {
+		writeResponseRequestError(w, requestError)
+		return
+	}
 	domainRequest := toDomainRequest(request)
 	toolRequest, requestError, err := prepareChatTools(request, domainRequest)
 	if requestError != nil {
@@ -86,13 +91,13 @@ func (h *Handler) createChatCompletion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeChatModelError(w, err)
+		writeChatModelError(w, request, err)
 		return
 	}
 	plan, err := chatModel.PlanTools(r.Context(), toolRequest)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			writeChatModelError(w, err)
+			writeChatModelError(w, request, err)
 		}
 		return
 	}
@@ -105,14 +110,14 @@ func (h *Handler) createChatCompletion(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	generation, requestError, err := prepareTextGeneration(r.Context(), chatModel, domainRequest, format)
+	requestError, err = generation.prepare(r.Context(), domainRequest, format)
 	if requestError != nil {
 		writeResponseRequestError(w, requestError)
 		return
 	}
 	if err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			writeChatModelError(w, err)
+			writeChatModelError(w, request, err)
 		}
 		return
 	}
@@ -135,7 +140,7 @@ func (h *Handler) completeChatCompletion(
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return
 		}
-		writeChatModelError(w, err)
+		writeChatModelError(w, request, err)
 		return
 	}
 
@@ -156,7 +161,7 @@ func (h *Handler) completeChatCompletion(
 		Usage: toAPIUsage(completion.Usage),
 	}
 
-	writeJSON(w, response)
+	_ = writeJSON(w, response)
 }
 
 func validateChatCompletionRequest(w http.ResponseWriter, request chatCompletionRequest) bool {
@@ -222,6 +227,10 @@ func toAPIUsage(usage chat.Usage) chatCompletionUsage {
 	}
 }
 
-func writeChatModelError(w http.ResponseWriter, err error) {
-	writeModelError(w, err, "max_completion_tokens", "The chat model failed to create a completion")
+func writeChatModelError(w http.ResponseWriter, request chatCompletionRequest, err error) {
+	tokenParam := "max_completion_tokens"
+	if request.MaxTokens != nil {
+		tokenParam = "max_tokens"
+	}
+	writeModelError(w, err, tokenParam, "The chat model failed to create a completion")
 }

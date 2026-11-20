@@ -3,7 +3,9 @@ package chat
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/pacoricci/mock-ai-go/internal/model"
 )
@@ -13,6 +15,8 @@ var (
 	ErrNilModel = errors.New("chat model is nil")
 	// ErrEmptyModelID indicates that a model has no usable identifier.
 	ErrEmptyModelID = errors.New("chat model ID is empty")
+	// ErrInvalidModelID indicates that a model identifier is not valid UTF-8.
+	ErrInvalidModelID = errors.New("chat model ID must be valid UTF-8")
 )
 
 // Registry is an immutable collection of chat models indexed by ID.
@@ -26,13 +30,17 @@ func NewRegistry(models ...Model) (*Registry, error) {
 	byID := make(map[string]Model, len(models))
 
 	for _, chatModel := range models {
-		if chatModel == nil {
+		value := reflect.ValueOf(chatModel)
+		if chatModel == nil || (value.Kind() == reflect.Pointer && value.IsNil()) {
 			return nil, ErrNilModel
 		}
 
 		info := chatModel.Info()
 		if strings.TrimSpace(info.ID) == "" {
 			return nil, ErrEmptyModelID
+		}
+		if !utf8.ValidString(info.ID) {
+			return nil, ErrInvalidModelID
 		}
 		if info.Kind != model.KindChat {
 			return nil, fmt.Errorf("model %q has kind %q, want %q", info.ID, info.Kind, model.KindChat)
@@ -51,9 +59,4 @@ func NewRegistry(models ...Model) (*Registry, error) {
 func (r *Registry) Get(id string) (Model, bool) {
 	chatModel, ok := r.models[id]
 	return chatModel, ok
-}
-
-// Len returns the number of registered chat models.
-func (r *Registry) Len() int {
-	return len(r.models)
 }

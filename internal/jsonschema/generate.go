@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -19,17 +18,17 @@ func (n *node) readValues(fields map[string]json.RawMessage, path string) error 
 	if n.kind == "object" || n.kind == "array" {
 		return schemaError(path, "const and enum support primitive values only")
 	}
+	var seen map[any]bool
 	if hasEnum {
 		if json.Unmarshal(enum, &n.values) != nil || len(n.values) == 0 || len(n.values) > 256 {
 			return schemaError(pointer(path, "enum"), "expected 1 to 256 values")
 		}
-		seen := make(map[any]bool)
+		seen = make(map[any]bool, len(n.values))
 		for _, raw := range n.values {
-			if !n.acceptsValue(raw, fields) {
+			value, ok := n.readValue(raw)
+			if !ok {
 				return schemaError(pointer(path, "enum"), "value violates type or bounds")
 			}
-			var value any
-			_ = json.Unmarshal(raw, &value)
 			if seen[value] {
 				return schemaError(pointer(path, "enum"), "duplicate value")
 			}
@@ -37,54 +36,40 @@ func (n *node) readValues(fields map[string]json.RawMessage, path string) error 
 		}
 	}
 	if hasConstant {
-		if !n.acceptsValue(constant, fields) {
+		value, ok := n.readValue(constant)
+		if !ok {
 			return schemaError(pointer(path, "const"), "value violates type or bounds")
 		}
-		if hasEnum {
-			var value any
-			_ = json.Unmarshal(constant, &value)
-			found := false
-			for _, raw := range n.values {
-				var candidate any
-				_ = json.Unmarshal(raw, &candidate)
-				// Only primitive values are allowed, so decoded values are comparable.
-				if candidate == value {
-					found = true
-				}
-			}
-			if !found {
-				return schemaError(pointer(path, "const"), "constant is absent from enum")
-			}
+		if hasEnum && !seen[value] {
+			return schemaError(pointer(path, "const"), "constant is absent from enum")
 		}
 		n.values = []json.RawMessage{constant}
 	}
 	return nil
 }
 
-func (n *node) acceptsValue(raw json.RawMessage, fields map[string]json.RawMessage) bool {
-	var value any
-	if json.Unmarshal(raw, &value) != nil {
-		return false
-	}
-	if value == nil {
-		return n.kind == "null" || n.nullable
-	}
-	switch v := value.(type) {
-	case string:
-		size := utf8.RuneCountInString(v)
-		return n.kind == "string" && size >= n.minSize && size <= n.maxSize
-	case bool:
-		return n.kind == "boolean"
-	case float64:
-		if n.kind != "integer" && n.kind != "number" || math.Abs(v) > 1e12 {
-			return false
+// ReadValue validates a parsed JSON literal and returns a comparable primitive key.
+func (n *node) readValue(raw json.RawMessage) (any, bool) {
+	switch raw[0] {
+	case 'n':
+		return nil, n.kind == "null" || n.nullable
+	case 't', 'f':
+		return raw[0] == 't', n.kind == "boolean"
+	case '"':
+		var value string
+		if n.kind != "string" || json.Unmarshal(raw, &value) != nil {
+			return nil, false
 		}
-		if n.kind == "integer" && math.Trunc(v) != v {
-			return false
+		size := utf8.RuneCountInString(value)
+		return value, size >= n.minSize && size <= n.maxSize
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		if n.numbers == nil {
+			return nil, false
 		}
-		return (fields["minimum"] == nil || v >= n.minimum) && (fields["maximum"] == nil || v <= n.maximum)
+		value, ok := parseDecimal(string(raw))
+		return value, ok && value.supported() && (n.kind != "integer" || value.isInteger()) && n.numbers.accepts(value)
 	default:
-		return false
+		return nil, false
 	}
 }
 
@@ -143,12 +128,10 @@ func (g *generator) value(n *node) error {
 		encoded, _ := json.Marshal(value)
 		return g.append(string(encoded))
 	case "integer":
-		value := int64(n.minimum) + int64(g.next()%uint64(n.maximum-n.minimum+1))
+		value := int64(n.numbers.min) + int64(g.next()%uint64(n.numbers.max-n.numbers.min+1))
 		return g.append(strconv.FormatInt(value, 10))
 	case "number":
-		fraction := float64(g.next()%10001) / 10000
-		value := min(n.maximum, max(n.minimum, n.minimum+(n.maximum-n.minimum)*fraction))
-		return g.append(strconv.FormatFloat(value, 'g', -1, 64))
+		return g.append(n.numbers.sampleNumber(g.next()))
 	case "boolean":
 		return g.append(strconv.FormatBool(g.next()%2 == 0))
 	default:
@@ -166,8 +149,7 @@ func (g *generator) object(n *node) error {
 				return err
 			}
 		}
-		key, _ := json.Marshal(p.name)
-		if err := g.append(string(key) + ":"); err != nil {
+		if err := g.append(p.key); err != nil {
 			return err
 		}
 		if err := g.value(p.node); err != nil {

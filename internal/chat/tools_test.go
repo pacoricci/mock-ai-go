@@ -271,6 +271,51 @@ func TestSynthesizeToolArgumentsCoversPragmaticSchemaSubset(t *testing.T) {
 	}
 }
 
+func TestMockModelToolArgumentsRespectBasicNumericBounds(t *testing.T) {
+	t.Parallel()
+
+	var schema map[string]any
+	decoder := json.NewDecoder(strings.NewReader(`{
+		"type":"object",
+		"properties":{
+			"below_zero":{"type":"integer","maximum":-1},
+			"whole":{"type":"integer","minimum":2.1,"maximum":3.2},
+			"number":{"type":"number","maximum":-0.5},
+			"wide":{"type":"number","minimum":-1.7e308,"maximum":1.7e308},
+			"labels":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"string","maxLength":3}}
+		},
+		"required":["below_zero","whole","number","wide","labels"]
+	}`))
+	decoder.UseNumber()
+	if err := decoder.Decode(&schema); err != nil {
+		t.Fatal(err)
+	}
+	chatModel := newTestMockModel(t, testMockOptions())
+	plan, err := chatModel.PlanTools(context.Background(), ToolRequest{
+		Tools:  []FunctionTool{{Name: "query_migrations", Parameters: schema}},
+		Choice: ToolChoiceRequired,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var arguments struct {
+		BelowZero int      `json:"below_zero"`
+		Whole     int      `json:"whole"`
+		Number    float64  `json:"number"`
+		Wide      *float64 `json:"wide"`
+		Labels    []string `json:"labels"`
+	}
+	raw := plan.Calls[0].Arguments
+	if err := json.Unmarshal([]byte(raw), &arguments); err != nil {
+		t.Fatalf("decode %q: %v", raw, err)
+	}
+	if arguments.BelowZero > -1 || arguments.Whole != 3 || arguments.Number > -0.5 ||
+		arguments.Wide == nil || *arguments.Wide < -1.7e308 || *arguments.Wide > 1.7e308 ||
+		len(arguments.Labels) != 2 || len(arguments.Labels[0]) != 3 || len(arguments.Labels[1]) != 3 {
+		t.Fatalf("arguments do not match the requested bounds: %s", raw)
+	}
+}
+
 func TestMockModelPlanToolsHonorsCancellation(t *testing.T) {
 	t.Parallel()
 

@@ -1,9 +1,9 @@
 # Anthropic Messages
 
 `POST /v1/messages` supports text and deterministic client tools in JSON or SSE.
-Use SDK base URL `http://localhost:8080`, a dummy key, and header
-`anthropic-version: 2023-06-01`. Missing/other versions and nonempty
-`anthropic-beta` return 400. Authentication headers are ignored.
+Use SDK base URL `http://localhost:8080`, a dummy key, and one
+`anthropic-version: 2023-06-01` header. Missing, repeated, or incorrect versions
+and nonempty `anthropic-beta` return 400. Authentication headers are ignored.
 
 ## Request
 
@@ -21,10 +21,10 @@ Use SDK base URL `http://localhost:8080`, a dummy key, and header
 | `metadata.user_id` | Accepted without affecting generation or usage. |
 | `stop_sequences` | Omitted or empty only; nonempty sequences are unsupported. |
 
-
-Unknown fields and unsupported blocks return 400. Thinking, images, documents,
-citations, caching, structured output, server tools, toolsets, and beta features
-are unsupported. `strict: true` is rejected; tool schemas are best-effort.
+Invalid UTF-8 bodies, unknown fields, and unsupported blocks return 400. Thinking,
+images, documents, citations, caching, structured output, server tools, toolsets,
+and beta features are unsupported. `strict: true` is rejected; tool schemas are
+best-effort.
 There is no `seed` field. Plain-text length is sampled independently for each
 generation. Tool plans remain reproducible for identical normalized context,
 tools, model, and budget; message IDs and timing are independent.

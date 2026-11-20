@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/pacoricci/mock-ai-go/internal/chat"
 )
@@ -72,8 +74,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, requestID, http.StatusMethodNotAllowed, "invalid_request_error", "Use POST /v1/messages")
 		return
 	}
-	if r.Header.Get("anthropic-version") != "2023-06-01" || r.Header.Get("anthropic-beta") != "" {
-		writeError(w, requestID, http.StatusBadRequest, "invalid_request_error", "anthropic-version must be 2023-06-01; beta features are unsupported")
+	versions := r.Header.Values("anthropic-version")
+	betas := r.Header.Values("anthropic-beta")
+	if len(versions) != 1 || versions[0] != "2023-06-01" || slices.ContainsFunc(betas, func(beta string) bool { return beta != "" }) {
+		writeError(w, requestID, http.StatusBadRequest, "invalid_request_error", "Provide one anthropic-version header with value 2023-06-01 and omit beta features")
 		return
 	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
@@ -84,6 +88,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			writeError(w, requestID, http.StatusBadRequest, "invalid_request_error", "Cannot read request body")
 		}
+		return
+	}
+	if !utf8.Valid(data) {
+		writeError(w, requestID, http.StatusBadRequest, "invalid_request_error", "Request body must be UTF-8")
 		return
 	}
 	var request messageRequest
@@ -136,7 +144,7 @@ func completeMessage(w http.ResponseWriter, r *http.Request, requestID string, r
 	} else {
 		for _, call := range plan.Calls {
 			var input map[string]any
-			if err := json.Unmarshal([]byte(call.Arguments), &input); err != nil || input == nil {
+			if err := decodeStrict([]byte(call.Arguments), &input); err != nil || input == nil {
 				writeError(w, requestID, http.StatusInternalServerError, "api_error", "Model produced invalid tool input")
 				return
 			}

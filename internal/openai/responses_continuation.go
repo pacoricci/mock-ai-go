@@ -2,7 +2,6 @@ package openai
 
 import (
 	"fmt"
-	"time"
 
 	"github.com/pacoricci/mock-ai-go/internal/chat"
 )
@@ -51,36 +50,36 @@ func validateResponseFunctionOutputs(previous *responseState, items []chat.Conte
 }
 
 func (h *Handler) storeFinishedResponse(
-	metadata responseGenerationMetadata,
-	output []responseOutputItem,
+	response responseResource,
 	finalContext chat.ContextState,
-	completedAt time.Time,
 ) error {
-	if !metadata.Store {
+	if !response.Store {
 		return nil
 	}
 	state := &responseState{
-		ID:                   metadata.ResponseID,
-		Model:                metadata.Model,
-		EmittedFunctionCalls: emittedFunctionCallIDs(output),
+		ID:                   response.ID,
+		Model:                response.Model,
+		EmittedFunctionCalls: emittedFunctionCallIDs(response.Output),
 		FinalContext:         finalContext,
-		ExpiresAt:            completedAt.Add(h.responseTTL),
 	}
 	state.LogicalBytes = responseStateLogicalBytes(state)
 	return h.responseStore.Put(state)
 }
 
 func emittedFunctionCallIDs(output []responseOutputItem) map[string]struct{} {
-	callIDs := make(map[string]struct{})
+	var callIDs map[string]struct{}
 	for _, item := range output {
 		if item.Type == "function_call" && item.CallID != nil {
+			if callIDs == nil {
+				callIDs = make(map[string]struct{})
+			}
 			callIDs[*item.CallID] = struct{}{}
 		}
 	}
 	return callIDs
 }
 
-// responseStateFixedBytes covers the context digest, context units, and expiry.
+// The fixed size includes the context digest, context units, and expiry.
 const responseStateFixedBytes = 24
 
 func responseStateLogicalBytes(state *responseState) int64 {

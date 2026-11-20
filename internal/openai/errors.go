@@ -31,9 +31,9 @@ func writeError(w http.ResponseWriter, status int, message, errorType string, pa
 	}})
 }
 
-func writeJSON(w http.ResponseWriter, value any) {
+func writeJSON(w http.ResponseWriter, value any) error {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(value)
+	return json.NewEncoder(w).Encode(value)
 }
 
 func writeModelError(w http.ResponseWriter, err error, tokenParam, failureMessage string) {

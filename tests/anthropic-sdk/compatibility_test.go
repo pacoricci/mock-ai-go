@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -106,44 +105,45 @@ func equalMessages(t *testing.T, first, second anthropic.Message) {
 
 func TestTextAndConcurrentReplay(t *testing.T) {
 	client, ctx := newClient(t)
-	var wg sync.WaitGroup
-	ids := make(chan string, 16)
-	for conversation := range 8 {
-		wg.Go(func() {
-			params := textParams()
-			params.Messages = append(params.Messages, anthropic.NewUserMessage(anthropic.NewTextBlock(fmt.Sprintf("Conversation %d", conversation))))
-			first, err := client.Messages.New(ctx, params)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			if first.Type != "message" || first.Role != "assistant" || first.Model != "mock" || first.StopReason != "max_tokens" || len(first.Content) != 1 || len(strings.Fields(first.Content[0].Text)) != 32 || first.Usage.OutputTokens != 32 {
-				t.Errorf("message = %+v", first)
-				return
-			}
-			ids <- first.ID
-			equalMessages(t, *first, accumulated(t, client, ctx, params))
-			params.Messages = append(params.Messages, first.ToParam(), anthropic.NewUserMessage(anthropic.NewTextBlock("Continue")))
-			second, err := client.Messages.New(ctx, params)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			ids <- second.ID
-			if second.Usage.InputTokens <= first.Usage.InputTokens {
-				t.Error("replayed history did not increase usage")
-			}
-			equalMessages(t, *second, accumulated(t, client, ctx, params))
-		})
-	}
-	wg.Wait()
-	close(ids)
-	seen := map[string]bool{}
-	for id := range ids {
-		if id == "" || seen[id] {
-			t.Fatalf("missing or duplicate ID %q", id)
+	var ids [8][2]string
+	if !t.Run("conversations", func(t *testing.T) {
+		for conversation := range ids {
+			prompt := fmt.Sprintf("Conversation %d", conversation)
+			t.Run(prompt, func(t *testing.T) {
+				t.Parallel()
+				params := textParams()
+				params.Messages = append(params.Messages, anthropic.NewUserMessage(anthropic.NewTextBlock(prompt)))
+				first, err := client.Messages.New(ctx, params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if first.Type != "message" || first.Role != "assistant" || first.Model != "mock" || first.StopReason != "max_tokens" || len(first.Content) != 1 || len(strings.Fields(first.Content[0].Text)) != 32 || first.Usage.OutputTokens != 32 {
+					t.Fatalf("message = %+v", first)
+				}
+				equalMessages(t, *first, accumulated(t, client, ctx, params))
+				params.Messages = append(params.Messages, first.ToParam(), anthropic.NewUserMessage(anthropic.NewTextBlock("Continue")))
+				second, err := client.Messages.New(ctx, params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if second.Usage.InputTokens <= first.Usage.InputTokens {
+					t.Fatal("replayed history did not increase usage")
+				}
+				equalMessages(t, *second, accumulated(t, client, ctx, params))
+				ids[conversation] = [2]string{first.ID, second.ID}
+			})
 		}
-		seen[id] = true
+	}) {
+		return
+	}
+	seen := map[string]bool{}
+	for _, conversation := range ids {
+		for _, id := range conversation {
+			if id == "" || seen[id] {
+				t.Fatalf("missing or duplicate ID %q", id)
+			}
+			seen[id] = true
+		}
 	}
 }
 
@@ -154,7 +154,11 @@ func toolParams() anthropic.MessageNewParams {
 	for _, name := range []string{"weather", "clock", "calendar"} {
 		params.Tools = append(params.Tools, anthropic.ToolUnionParam{OfTool: &anthropic.ToolParam{
 			Name: name, InputSchema: anthropic.ToolInputSchemaParam{
-				Properties: map[string]any{"city": map[string]any{"type": "string", "enum": []string{"München 世界"}}}, Required: []string{"city"},
+				Properties: map[string]any{
+					"city":     map[string]any{"type": "string", "enum": []string{"München 世界"}},
+					"event_id": map[string]any{"type": "integer", "const": int64(9223372036854775807)},
+				},
+				Required: []string{"city", "event_id"},
 			},
 		}})
 	}
@@ -184,8 +188,11 @@ func TestToolsAndSDKReplay(t *testing.T) {
 	var outputs []anthropic.ContentBlockParamUnion
 	for index := len(result.Content) - 1; index >= 0; index-- {
 		block := result.Content[index]
-		var input map[string]any
-		if err := json.Unmarshal(block.Input, &input); err != nil || input["city"] != "München 世界" || block.Type != "tool_use" {
+		var input struct {
+			City    string `json:"city"`
+			EventID int64  `json:"event_id"`
+		}
+		if err := json.Unmarshal(block.Input, &input); err != nil || input.City != "München 世界" || input.EventID != 9223372036854775807 || block.Type != "tool_use" {
 			t.Fatalf("tool = %+v, input = %v", block, input)
 		}
 		outputs = append(outputs, anthropic.NewToolResultBlock(block.ID, "Sunny, 12:00", false))

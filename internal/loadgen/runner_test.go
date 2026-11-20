@@ -3,6 +3,7 @@ package loadgen
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -204,15 +205,23 @@ func TestRunRejectsUnsuccessfulResponses(t *testing.T) {
 	t.Parallel()
 
 	for _, test := range []struct {
-		name        string
-		events      []string
-		wantErrors  uint64
-		wantInvalid uint64
-		wantSample  string
+		name          string
+		events        []string
+		omitDone      bool
+		wantCompleted uint64
+		wantErrors    uint64
+		wantInvalid   uint64
+		wantSample    string
 	}{
 		{
 			name:       "failed",
 			events:     []string{`{"type":"response.failed","response":{"status":"failed","error":{"code":"server_error","message":"Generation failed"}}}`},
+			wantErrors: 1, wantSample: "server_error Generation failed",
+		},
+		{
+			name:       "failure followed by EOF",
+			events:     []string{`{"type":"error","error":{"code":"server_error","message":"Generation failed"}}`},
+			omitDone:   true,
 			wantErrors: 1, wantSample: "server_error Generation failed",
 		},
 		{
@@ -233,6 +242,15 @@ func TestRunRejectsUnsuccessfulResponses(t *testing.T) {
 			events:     []string{`{"type":"error","code":"server_error","message":"Generation failed"}`},
 			wantErrors: 1, wantInvalid: 1, wantSample: "server_error Generation failed",
 		},
+		{
+			name: "events after terminal response",
+			events: []string{
+				`{"type":"response.completed","response":{"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}}`,
+				`{"type":"response.output_text.delta","delta":"late content"}`,
+			},
+			wantCompleted: 1,
+			wantInvalid:   1,
+		},
 		{name: "missing terminal response", wantInvalid: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -251,7 +269,9 @@ func TestRunRejectsUnsuccessfulResponses(t *testing.T) {
 				}
 				fmt.Fprintf(&stream, "event: %s\ndata: %s\n\n", event["type"], payload)
 			}
-			stream.WriteString("data: [DONE]\n\n")
+			if !test.omitDone {
+				stream.WriteString("data: [DONE]\n\n")
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				_, _ = fmt.Fprint(w, stream.String())
@@ -266,7 +286,7 @@ func TestRunRejectsUnsuccessfulResponses(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if result.Completed != 0 || result.Canceled != 0 || result.Errors != test.wantErrors ||
+			if result.Completed != test.wantCompleted || result.Canceled != 0 || result.Errors != test.wantErrors ||
 				result.InvalidEvents != test.wantInvalid || result.InvalidUsage != 0 {
 				t.Fatalf("unexpected result: %+v", result)
 			}
@@ -274,6 +294,78 @@ func TestRunRejectsUnsuccessfulResponses(t *testing.T) {
 				t.Fatalf("error samples = %v, want %q", result.ErrorSamples, test.wantSample)
 			}
 		})
+	}
+}
+
+func TestRunValidatesSSEFramingAndUsage(t *testing.T) {
+	t.Parallel()
+
+	const content = "data: {\"choices\":[{\"delta\":{\"content\":\"amber\"}}]}\n\n"
+	const usage = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1,\"total_tokens\":3}}\n\n"
+	const done = "data: [DONE]\n\n"
+	for _, test := range []struct {
+		name         string
+		body         string
+		contentType  string
+		includeUsage bool
+		completed    uint64
+		events       uint64
+		invalid      uint64
+		invalidUsage uint64
+		errors       uint64
+	}{
+		{
+			name:         "multiline data, UTF-8 BOM and mixed endings",
+			body:         "\xef\xbb\xbfdata: {\r\n:keepalive\rdata: \"choices\":[{\"delta\":{\"content\":\"amber\"}}]}\r\r" + usage + done,
+			contentType:  "Text/Event-Stream; charset=UTF-8",
+			includeUsage: true,
+			completed:    1,
+			events:       3,
+		},
+		{name: "non-SSE MIME type", body: content + done, contentType: "text/event-stream-other", errors: 1},
+		{name: "missing event delimiter", body: content + "data: [DONE]\n", events: 1, errors: 1},
+		{name: "missing requested usage", body: content + done, includeUsage: true, completed: 1, events: 2, invalidUsage: 1},
+		{name: "empty usage object", body: content + "data: {\"choices\":[],\"usage\":{}}\n\n" + done, includeUsage: true, completed: 1, events: 3, invalidUsage: 1},
+		{name: "duplicate usage", body: content + usage + usage + done, includeUsage: true, completed: 1, events: 4, invalidUsage: 1},
+		{name: "null chat chunk", body: "data: null\n\n" + done, completed: 1, events: 2, invalid: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				contentType := test.contentType
+				if contentType == "" {
+					contentType = "text/event-stream"
+				}
+				w.Header().Set("Content-Type", contentType)
+				_, _ = fmt.Fprint(w, test.body)
+			}))
+			defer server.Close()
+
+			result, err := Run(context.Background(), Scenario{
+				Name: test.name, URL: server.URL, Connections: 1, Duration: Duration(time.Second),
+				Request: Request{Model: "mock-chat-model", MaxCompletionTokens: 16, IncludeUsage: test.includeUsage},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Completed != test.completed || result.Events != test.events || result.InvalidEvents != test.invalid ||
+				result.InvalidUsage != test.invalidUsage || result.Errors != test.errors {
+				t.Fatalf("unexpected result: %+v", result)
+			}
+		})
+	}
+}
+
+func TestRampSchedulingHandlesLargeProducts(t *testing.T) {
+	t.Parallel()
+
+	const ramp = 30 * time.Minute
+	const connections = 1 << 23
+	startedAt := time.Now().Add(time.Second - ramp)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := waitForRamp(ctx, startedAt, ramp, connections-1, connections); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waitForRamp() error = %v, want deadline exceeded while waiting for the last stream", err)
 	}
 }
 

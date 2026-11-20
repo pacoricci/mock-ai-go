@@ -1,13 +1,14 @@
 package openai
 
 import (
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
+	"slices"
 
 	"github.com/pacoricci/mock-ai-go/internal/embedding"
 )
@@ -22,14 +23,6 @@ func NewEmbeddingsHandler(model *embedding.MockModel) (http.Handler, error) {
 		createEmbeddings(w, r, model)
 	})
 	return mux, nil
-}
-
-type embeddingRequest struct {
-	Model          string          `json:"model"`
-	Input          json.RawMessage `json:"input"`
-	Dimensions     *int            `json:"dimensions"`
-	EncodingFormat *string         `json:"encoding_format"`
-	User           *string         `json:"user"`
 }
 
 type embeddingData struct {
@@ -55,49 +48,51 @@ func createEmbeddings(w http.ResponseWriter, r *http.Request, model *embedding.M
 	if !ok {
 		return
 	}
-	var request embeddingRequest
-	for name, raw := range fields {
+	var modelID string
+	var requestedDimensions *int
+	var requestedFormat *string
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
 		var target any
 		switch name {
 		case "model":
-			target = &request.Model
+			target = &modelID
 		case "input":
-			target = &request.Input
+			continue
 		case "dimensions":
-			target = &request.Dimensions
+			target = &requestedDimensions
 		case "encoding_format":
-			target = &request.EncodingFormat
+			target = &requestedFormat
 		case "user":
-			target = &request.User
+			target = new(string)
 		default:
 			writeEmbeddingValidation(w, name, "Unsupported embeddings parameter: "+name)
 			return
 		}
-		if err := json.Unmarshal(raw, target); err != nil {
+		if err := json.Unmarshal(fields[name], target); err != nil {
 			writeEmbeddingValidation(w, name, "Invalid embeddings parameter type")
 			return
 		}
 	}
-	if request.Model == "" {
+	if modelID == "" {
 		writeEmbeddingValidation(w, "model", "model is required")
 		return
 	}
-	if request.Model != model.ID() {
-		writeError(w, http.StatusNotFound, fmt.Sprintf("The model %q does not exist", request.Model), "invalid_request_error", stringPointer("model"), stringPointer("model_not_found"))
+	if modelID != model.ID() {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("The model %q does not exist", modelID), "invalid_request_error", stringPointer("model"), stringPointer("model_not_found"))
 		return
 	}
-	inputs, err := decodeEmbeddingInputs(request.Input)
+	inputs, err := decodeEmbeddingInputs(fields["input"])
 	if err != nil {
 		writeEmbeddingValidation(w, "input", err.Error())
 		return
 	}
 	dimensions := model.Dimensions()
-	if request.Dimensions != nil {
-		dimensions = *request.Dimensions
+	if requestedDimensions != nil {
+		dimensions = *requestedDimensions
 	}
 	format := "float"
-	if request.EncodingFormat != nil {
-		format = *request.EncodingFormat
+	if requestedFormat != nil {
+		format = *requestedFormat
 	}
 	if format != "float" && format != "base64" {
 		writeEmbeddingValidation(w, "encoding_format", "encoding_format must be float or base64")
@@ -124,11 +119,11 @@ func createEmbeddings(w http.ResponseWriter, r *http.Request, model *embedding.M
 			for j, component := range vector {
 				binary.LittleEndian.PutUint32(data[j*4:], math.Float32bits(component))
 			}
-			value = base64.StdEncoding.EncodeToString(data)
+			value = data
 		}
 		response.Data[i] = embeddingData{Object: "embedding", Index: i, Embedding: value}
 	}
-	writeJSON(w, response)
+	_ = writeJSON(w, response)
 }
 
 func decodeEmbeddingInputs(raw json.RawMessage) ([]string, error) {
@@ -143,16 +138,11 @@ func decodeEmbeddingInputs(raw json.RawMessage) ([]string, error) {
 		}
 		return []string{value}, nil
 	}
-	var items []json.RawMessage
-	if raw[0] != '[' || json.Unmarshal(raw, &items) != nil {
+	var values []string
+	if raw[0] != '[' || json.Unmarshal(raw, &values) != nil {
 		return nil, errors.New(message)
 	}
-	values := make([]string, len(items))
-	for i, item := range items {
-		if len(item) == 0 || item[0] != '"' || json.Unmarshal(item, &values[i]) != nil {
-			return nil, errors.New(message)
-		}
-	}
+	// Null items decode to empty strings and fail the model's input validation.
 	return values, nil
 }
 

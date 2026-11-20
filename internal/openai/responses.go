@@ -30,6 +30,11 @@ func (h *Handler) createResponse(w http.ResponseWriter, r *http.Request) {
 	if !found {
 		return
 	}
+	generation, requestError := bindTextGeneration(chatModel, format)
+	if requestError != nil {
+		writeResponseRequestError(w, requestError)
+		return
+	}
 
 	previousState, requestError, err := h.loadResponseState(request.PreviousResponseID, request.Model)
 	if err != nil {
@@ -86,9 +91,8 @@ func (h *Handler) createResponse(w http.ResponseWriter, r *http.Request) {
 	} else {
 		domainRequest.ContextState = &contexts.generation
 	}
-	generation := textGeneration{Model: chatModel}
 	if toolPlan.UseText {
-		generation, requestError, err = prepareTextGeneration(r.Context(), chatModel, domainRequest, format)
+		requestError, err = generation.prepare(r.Context(), domainRequest, format)
 		if requestError != nil {
 			writeResponseRequestError(w, requestError)
 			return
@@ -106,20 +110,18 @@ func (h *Handler) createResponse(w http.ResponseWriter, r *http.Request) {
 		writeResponseModelError(w, err)
 		return
 	}
-	metadata := newResponseGenerationMetadata(h, request, toolConfig, responseID, sequence)
-	metadata.TextFormat = format.format
+	metadata := newResponseGenerationMetadata(h, request, toolConfig, responseID, format.format)
 	if request.Stream {
+		domainRequest.StreamNonce = sequence
 		if !toolPlan.UseText {
-			domainRequest.StreamNonce = sequence
 			h.streamToolResponse(w, r, domainRequest, chatModel, toolPlan, metadata, contexts.carry)
 			return
 		}
-		domainRequest.StreamNonce = sequence
 		h.streamResponse(w, r, domainRequest, generation, metadata, contexts.carry)
 		return
 	}
 	if !toolPlan.UseText {
-		h.completeToolResponse(w, toolPlan, metadata, contexts.carry)
+		h.completeToolResponse(w, r.Context(), toolPlan, metadata, contexts.carry)
 		return
 	}
 
@@ -150,23 +152,16 @@ func (h *Handler) completeResponse(
 		writeResponseModelError(w, err)
 		return
 	}
-	if err := h.storeFinishedResponse(metadata, response.Output, finalContext, completedAt); err != nil {
-		writeResponseStoreError(w, err)
-		return
-	}
-	writeJSON(w, response)
+	h.writeFinishedResponse(w, r.Context(), response, finalContext)
 }
 
 func (h *Handler) completeToolResponse(
 	w http.ResponseWriter,
+	ctx context.Context,
 	plan chat.ToolPlan,
 	metadata responseGenerationMetadata,
 	carryContext chat.ContextState,
 ) {
-	if plan.Usage.CompletionTokens < 0 {
-		writeResponseModelError(w, errors.New("tool plan has a negative completion token count"))
-		return
-	}
 	finalContext, err := carryContext.AbsorbToolCalls(plan.Calls)
 	if err != nil {
 		writeResponseModelError(w, err)
@@ -174,9 +169,27 @@ func (h *Handler) completeToolResponse(
 	}
 	completedAt := h.now()
 	response := metadata.completedToolResource(plan.Calls, plan.Usage, completedAt.Unix())
-	if err := h.storeFinishedResponse(metadata, response.Output, finalContext, completedAt); err != nil {
-		writeResponseStoreError(w, err)
+	h.writeFinishedResponse(w, ctx, response, finalContext)
+}
+
+func (h *Handler) writeFinishedResponse(
+	w http.ResponseWriter,
+	ctx context.Context,
+	response responseResource,
+	finalContext chat.ContextState,
+) {
+	if ctx.Err() != nil {
 		return
 	}
-	writeJSON(w, response)
+	if err := h.storeFinishedResponse(response, finalContext); err != nil {
+		if ctx.Err() == nil {
+			writeResponseStoreError(w, err)
+		}
+		return
+	}
+	if ctx.Err() != nil || writeJSON(w, response) != nil {
+		if response.Store {
+			_ = h.responseStore.Delete(response.ID)
+		}
+	}
 }

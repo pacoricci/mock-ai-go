@@ -46,7 +46,7 @@ Install it once:
 ```sh
 git submodule update --init --recursive
 cd third_party/openresponses-compliance
-bun install --ignore-scripts
+bun install --frozen-lockfile --ignore-scripts
 ```
 
 With the server running, execute from the repository root:

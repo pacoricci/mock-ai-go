@@ -178,6 +178,18 @@ func TestEmbeddingNullableDefaultsAndIgnoredUser(t *testing.T) {
 	}
 }
 
+func TestEmbeddingValidationOrderIsStable(t *testing.T) {
+	t.Parallel()
+	handler := embeddingsHandler(t)
+	const body = `{"model":"embeddings","input":"hello","seed":42,"dimensions":"large"}`
+	for range 32 {
+		response := postEmbedding(handler, body)
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"param":"dimensions"`) {
+			t.Fatal(response.Code, response.Body.String())
+		}
+	}
+}
+
 func TestEmbeddingHTTPBatchLimits(t *testing.T) {
 	t.Parallel()
 	model, err := embedding.NewMockModel("embeddings", embedding.MaxDimensions)

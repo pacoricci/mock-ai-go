@@ -163,7 +163,7 @@ func (h *Handler) completeChatTools(w http.ResponseWriter, request chatCompletio
 	for index, call := range plan.Calls {
 		calls[index] = chatToolCall{ID: call.CallID, Type: "function", Function: chatFunctionCall{Name: call.Name, Arguments: call.Arguments}}
 	}
-	writeJSON(w, chatCompletionResponse{
+	_ = writeJSON(w, chatCompletionResponse{
 		ID: h.chatCompletionID(h.sequence.Add(1)), Object: "chat.completion", Created: h.now().Unix(), Model: request.Model,
 		Choices: []chatCompletionChoice{{Index: 0, Message: chatCompletionMessage{Role: "assistant", ToolCalls: calls}, FinishReason: "tool_calls"}}, Usage: toAPIUsage(plan.Usage),
 	})

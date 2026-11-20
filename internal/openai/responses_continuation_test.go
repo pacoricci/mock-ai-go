@@ -654,6 +654,84 @@ func TestStreamingResponseDeletesStateWhenCompletedEventWriteFails(t *testing.T)
 	}`, createdID), "previous_response_not_found")
 }
 
+func TestStreamingResponseDoesNotStoreAfterLastWriteCancelsRequest(t *testing.T) {
+	t.Parallel()
+
+	for _, event := range []string{"response.output_text.delta", "response.output_item.done"} {
+		t.Run(event, func(t *testing.T) {
+			t.Parallel()
+
+			chatModel := &testChatModel{
+				info:         testModelInfo(),
+				streamChunks: []chat.Chunk{{Delta: []byte("final text")}},
+			}
+			handler := newTestHandler(t, chatModel)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			writer := &observedResponseWriter{
+				ResponseRecorder: httptest.NewRecorder(),
+				event:            []byte("event: " + event + "\n"),
+				onWrite:          cancel,
+			}
+			request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/responses", strings.NewReader(
+				`{"model":"mock-chat-model","input":"Cancel the stream","stream":true}`,
+			))
+			handler.ServeHTTP(writer, request)
+
+			if strings.Contains(writer.Body.String(), "event: response.completed") {
+				t.Fatalf("canceled response emitted completion: %s", writer.Body.String())
+			}
+			id := responseCreatedID(t, writer.Body.String())
+			assertPreviousResponseErrorCode(t, handler, fmt.Sprintf(
+				`{"model":"mock-chat-model","input":"Continue after cancellation","previous_response_id":%q}`, id,
+			), "previous_response_not_found")
+		})
+	}
+}
+
+func TestJSONResponseDeletesStateWhenWriteFails(t *testing.T) {
+	t.Parallel()
+
+	handler := newTestHandler(t, newContinuationTestModel(t, "mock-chat-model"))
+	const id = "resp_mock_0123456789abcdef0123456789abcdef"
+	handler.newResponseID = func() (string, error) { return id, nil }
+	writer := newFailingResponseWriter([]byte(id))
+	handler.ServeHTTP(writer, httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(
+		`{"model":"mock-chat-model","input":"Disconnect when sending JSON"}`,
+	)))
+	assertPreviousResponseErrorCode(t, handler, fmt.Sprintf(
+		`{"model":"mock-chat-model","input":"Continue after disconnect","previous_response_id":%q}`, id,
+	), "previous_response_not_found")
+}
+
+func TestStreamingResponseTTLStartsWhenStored(t *testing.T) {
+	t.Parallel()
+
+	handler := newTestHandlerWithOptions(t, newContinuationTestModel(t, "mock-chat-model"), ResponseStoreOptions{
+		TTL: time.Minute, MaxEntries: 2, MaxBytes: 1024,
+	})
+	now := time.Unix(1_700_000_000, 0)
+	handler.now = func() time.Time { return now }
+	writer := &observedResponseWriter{
+		ResponseRecorder: httptest.NewRecorder(),
+		event:            []byte("event: response.output_item.done\n"),
+		onWrite:          func() { now = now.Add(30 * time.Second) },
+	}
+	handler.ServeHTTP(writer, httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(
+		`{"model":"mock-chat-model","input":"Delay the final item write","stream":true}`,
+	)))
+	id := responseCreatedID(t, writer.Body.String())
+	now = now.Add(45 * time.Second)
+
+	createTestResponse(t, handler, fmt.Sprintf(
+		`{"model":"mock-chat-model","input":"Continue after storage","previous_response_id":%q}`, id,
+	))
+	now = now.Add(15 * time.Second)
+	assertPreviousResponseErrorCode(t, handler, fmt.Sprintf(
+		`{"model":"mock-chat-model","input":"Continue at expiration","previous_response_id":%q}`, id,
+	), "previous_response_not_found")
+}
+
 func TestResponseStoreCapacityErrorDoesNotCompleteOrRetainResponse(t *testing.T) {
 	t.Parallel()
 
@@ -823,6 +901,19 @@ func (w *failingResponseWriter) Write(payload []byte) (int, error) {
 func (w *failingResponseWriter) WriteHeader(_ int) {}
 
 func (w *failingResponseWriter) Flush() {}
+
+type observedResponseWriter struct {
+	*httptest.ResponseRecorder
+	event   []byte
+	onWrite func()
+}
+
+func (w *observedResponseWriter) Write(payload []byte) (int, error) {
+	if bytes.Contains(payload, w.event) {
+		w.onWrite()
+	}
+	return w.ResponseRecorder.Write(payload)
+}
 
 func assertPreviousResponseErrorCode(t testing.TB, handler http.Handler, body, code string) {
 	t.Helper()

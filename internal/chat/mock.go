@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pacoricci/mock-ai-go/internal/model"
 )
@@ -77,6 +78,9 @@ type MockModel struct {
 func NewMockModel(id string, options MockOptions) (*MockModel, error) {
 	if strings.TrimSpace(id) == "" {
 		return nil, ErrEmptyMockModelID
+	}
+	if !utf8.ValidString(id) {
+		return nil, ErrInvalidModelID
 	}
 	if options.DefaultCompletionTokens <= 0 {
 		return nil, ErrInvalidDefaultCompletionTokens
@@ -183,7 +187,7 @@ func (m *MockModel) generateText(
 		temporalRandom = newXorshift64Star(requestSeed ^ temporalSeedSalt ^ mixSeed(request.StreamNonce))
 	}
 	emittedTokens := 0
-	chunk := make([]byte, 0, m.streamTokensPerChunk*estimatedBytesPerWord)
+	chunk := make([]byte, 0, min(m.streamTokensPerChunk, completionTokens)*estimatedBytesPerWord)
 	var timer reusableTimer
 	initialDelay := time.Duration(0)
 	gapPacingEnabled := false

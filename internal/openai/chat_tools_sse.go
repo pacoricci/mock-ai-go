@@ -40,14 +40,14 @@ func (h *Handler) streamChatTools(w http.ResponseWriter, r *http.Request, reques
 	})
 	if err != nil {
 		if !started && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			writeChatModelError(w, err)
+			writeChatModelError(w, request, err)
 		}
 		return
 	}
 	if r.Context().Err() != nil {
 		return
 	}
-	if err := encoder.writeToolFinish(); err != nil {
+	if err := encoder.writeFinishReason("tool_calls"); err != nil {
 		return
 	}
 	if includeUsage {
@@ -80,13 +80,6 @@ func (e *sseEncoder) writeToolDelta(call chat.ToolCall, chunk chat.ToolChunk) er
 	e.buffer = append(e.buffer, `[{"index":0,"delta":{"tool_calls":[`...)
 	e.buffer = append(e.buffer, encoded...)
 	e.buffer = append(e.buffer, `]},"logprobs":null,"finish_reason":null}]`...)
-	e.appendNullUsage()
-	return e.endEvent()
-}
-
-func (e *sseEncoder) writeToolFinish() error {
-	e.beginEvent()
-	e.buffer = append(e.buffer, `[{"index":0,"delta":{},"logprobs":null,"finish_reason":"tool_calls"}]`...)
 	e.appendNullUsage()
 	return e.endEvent()
 }
