@@ -1,8 +1,9 @@
 # mock-ai-go
 
 A lightweight Go server for testing LLM clients without calling a provider.
-Mocks OpenAI-compatible Chat Completions, Responses, and embeddings, plus
-Anthropic Messages. The service uses only the Go standard library.
+Mocks OpenAI-compatible Chat Completions, Responses, and embeddings, Anthropic
+Messages, and OpenRouter Decisions / System One models. The service uses only
+the Go standard library.
 
 Supports seeded reproducible text, JSON and SSE, function calling, structured
 output, and configurable streaming delays. Content and usage are synthetic;
@@ -41,6 +42,7 @@ Add `"stream": true` and use `curl -N` for SSE.
 | OpenAI Chat Completions / Responses | `http://localhost:8080/v1` | `mock-chat-model` |
 | OpenAI embeddings | `http://localhost:8080/v1` | `mock-embedding-model` |
 | Anthropic Messages | `http://localhost:8080` | `mock-chat-model` |
+| OpenRouter Decisions / System One | `http://localhost:8080/api` | `mock-decision-model` |
 
 Use a dummy API key. Supported features and limitations are documented below;
 this mock does not implement the full provider APIs.
@@ -48,7 +50,7 @@ this mock does not implement the full provider APIs.
 ## Documentation
 
 - [OpenAI APIs](docs/openai-api.md): requests, function calls, continuation, and usage.
-- [Anthropic Messages](docs/anthropic-messages.md), [embeddings](docs/embeddings.md), and [structured output](docs/structured-output.md): supported contracts.
+- [Anthropic Messages](docs/anthropic-messages.md), [embeddings](docs/embeddings.md), [Decisions / System One](docs/decisions.md), and [structured output](docs/structured-output.md): supported contracts.
 - [Configuration](docs/configuration.md): environment variables, streaming delays, and Docker.
 - [Benchmarks](docs/benchmarks.md): HTTP/SSE load testing with `ssebench` and Go microbenchmarks.
 - [Compatibility tests](docs/sdk-compatibility.md): official Go SDKs and Open Responses acceptance tests.

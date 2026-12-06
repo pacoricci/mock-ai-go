@@ -37,7 +37,7 @@ func TestSampledTextAcrossHTTPAPIs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := newHTTPHandler(openAIHandler, anthropicHandler, http.NotFoundHandler())
+	handler := newHTTPHandler(openAIHandler, anthropicHandler, http.NotFoundHandler(), http.NotFoundHandler())
 	for _, endpoint := range []string{"chat/completions", "responses", "messages"} {
 		for _, limit := range []int{16, 200, 1024} {
 			t.Run(fmt.Sprintf("%s/%d", endpoint, limit), func(t *testing.T) {

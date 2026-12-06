@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/pacoricci/mock-ai-go/internal/decision"
 	"github.com/pacoricci/mock-ai-go/internal/embedding"
 )
 
@@ -39,6 +40,8 @@ type Config struct {
 	ModelIDs                []string
 	EmbeddingModelID        string
 	EmbeddingDimensions     int
+	DecisionModelID         string
+	DecisionModelIDs        []string
 	DefaultCompletionTokens int
 	MaxCompletionTokens     int
 	MinTextTokens           int
@@ -61,6 +64,20 @@ func (c Config) ChatModelIDs() []string {
 		return ids
 	}
 	return []string{c.ModelID}
+}
+
+// ResolvedDecisionModelIDs returns the configured decision model IDs in registration order.
+// When DecisionModelIDs and DecisionModelID are empty, it falls back to decision.DefaultModelID.
+func (c Config) ResolvedDecisionModelIDs() []string {
+	if len(c.DecisionModelIDs) > 0 {
+		ids := make([]string, len(c.DecisionModelIDs))
+		copy(ids, c.DecisionModelIDs)
+		return ids
+	}
+	if c.DecisionModelID != "" {
+		return []string{c.DecisionModelID}
+	}
+	return []string{decision.DefaultModelID}
 }
 
 // FromEnv returns configuration populated from environment variables.
@@ -120,7 +137,11 @@ func FromEnv() (Config, error) {
 		return Config{}, err
 	}
 
-	chatModelIDs, err := chatModelIDsFromEnv()
+	chatModelIDs, err := modelIDsFromEnv("MODEL_ID", "MODEL_IDS", defaultModelID)
+	if err != nil {
+		return Config{}, err
+	}
+	decisionModelIDs, err := modelIDsFromEnv("DECISION_MODEL_ID", "DECISION_MODEL_IDS", decision.DefaultModelID)
 	if err != nil {
 		return Config{}, err
 	}
@@ -138,10 +159,20 @@ func FromEnv() (Config, error) {
 	if slices.Contains(chatModelIDs, embeddingID) {
 		return Config{}, fmt.Errorf("EMBEDDING_MODEL_ID must be distinct from chat model IDs")
 	}
+	for _, decisionID := range decisionModelIDs {
+		if slices.Contains(chatModelIDs, decisionID) {
+			return Config{}, fmt.Errorf("decision model ID %q must be distinct from chat model IDs", decisionID)
+		}
+		if decisionID == embeddingID {
+			return Config{}, fmt.Errorf("decision model ID %q must be distinct from EMBEDDING_MODEL_ID", decisionID)
+		}
+	}
 
 	return Config{
 		EmbeddingModelID:        embeddingID,
 		EmbeddingDimensions:     embeddingDimensions,
+		DecisionModelID:         decisionModelIDs[0],
+		DecisionModelIDs:        decisionModelIDs,
 		Name:                    envOrDefault("APP_NAME", defaultName),
 		HTTPAddress:             envOrDefault("HTTP_ADDR", defaultHTTPAddress),
 		PPROFAddress:            os.Getenv("PPROF_ADDR"),
@@ -161,21 +192,21 @@ func FromEnv() (Config, error) {
 	}, nil
 }
 
-func chatModelIDsFromEnv() ([]string, error) {
-	single := os.Getenv("MODEL_ID")
-	list := os.Getenv("MODEL_IDS")
+func modelIDsFromEnv(singleEnv, listEnv, fallback string) ([]string, error) {
+	single := os.Getenv(singleEnv)
+	list := os.Getenv(listEnv)
 	if single != "" && list != "" {
-		return nil, fmt.Errorf("MODEL_ID and MODEL_IDS cannot both be set")
+		return nil, fmt.Errorf("%s and %s cannot both be set", singleEnv, listEnv)
 	}
 	if list == "" {
 		if single == "" {
-			return []string{defaultModelID}, nil
+			return []string{fallback}, nil
 		}
 		if strings.TrimSpace(single) == "" {
-			return nil, fmt.Errorf("MODEL_ID must not be blank")
+			return nil, fmt.Errorf("%s must not be blank", singleEnv)
 		}
 		if !utf8.ValidString(single) {
-			return nil, fmt.Errorf("MODEL_ID must be valid UTF-8")
+			return nil, fmt.Errorf("%s must be valid UTF-8", singleEnv)
 		}
 		return []string{single}, nil
 	}
@@ -186,13 +217,13 @@ func chatModelIDsFromEnv() ([]string, error) {
 	for _, part := range parts {
 		id := strings.TrimSpace(part)
 		if id == "" {
-			return nil, fmt.Errorf("MODEL_IDS must not contain empty model IDs")
+			return nil, fmt.Errorf("%s must not contain empty model IDs", listEnv)
 		}
 		if !utf8.ValidString(id) {
-			return nil, fmt.Errorf("MODEL_IDS must contain valid UTF-8 model IDs")
+			return nil, fmt.Errorf("%s must contain valid UTF-8 model IDs", listEnv)
 		}
 		if _, exists := seen[id]; exists {
-			return nil, fmt.Errorf("MODEL_IDS must not contain duplicate model ID %q", id)
+			return nil, fmt.Errorf("%s must not contain duplicate model ID %q", listEnv, id)
 		}
 		seen[id] = struct{}{}
 		ids = append(ids, id)

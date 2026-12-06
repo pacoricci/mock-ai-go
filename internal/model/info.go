@@ -9,6 +9,8 @@ const (
 	KindChat Kind = "chat"
 	// KindEmbedding identifies a model that can generate text embeddings.
 	KindEmbedding Kind = "embedding"
+	// KindDecision identifies a model that evaluates structured decisions.
+	KindDecision Kind = "decision"
 )
 
 // Info contains the minimal metadata needed to identify a model.

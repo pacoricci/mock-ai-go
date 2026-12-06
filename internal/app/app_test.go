@@ -275,6 +275,7 @@ func TestStartServesMultipleChatModelsAndModelCatalog(t *testing.T) {
 		ModelIDs:                []string{"gpt-4o-mock", "claude-mock"},
 		EmbeddingModelID:        "embed-mock",
 		EmbeddingDimensions:     16,
+		DecisionModelIDs:        []string{"typesafe/jev-mock"},
 		DefaultCompletionTokens: 8,
 		MaxCompletionTokens:     64,
 		StreamTokensPerChunk:    2,
@@ -309,7 +310,7 @@ func TestStartServesMultipleChatModelsAndModelCatalog(t *testing.T) {
 	if decodeErr != nil {
 		t.Fatal(decodeErr)
 	}
-	wantIDs := []string{"gpt-4o-mock", "claude-mock", "embed-mock"}
+	wantIDs := []string{"gpt-4o-mock", "claude-mock", "embed-mock", "typesafe/jev-mock"}
 	if modelsResp.StatusCode != http.StatusOK || catalog.Object != "list" || len(catalog.Data) != len(wantIDs) {
 		t.Fatalf("GET /v1/models = %d %+v", modelsResp.StatusCode, catalog)
 	}
@@ -353,6 +354,18 @@ func TestStartServesMultipleChatModelsAndModelCatalog(t *testing.T) {
 	_ = embedResp.Body.Close()
 	if embedResp.StatusCode != http.StatusOK {
 		t.Fatalf("embeddings status = %d", embedResp.StatusCode)
+	}
+
+	for _, path := range []string{"/api/alpha/decisions", "/api/v1/systemone"} {
+		decResp, err := client.Post(baseURL+path, "application/json",
+			strings.NewReader(`{"model":"typesafe/jev-mock","state":"Hello","questions":{"ok":{"type":"noul"}}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = decResp.Body.Close()
+		if decResp.StatusCode != http.StatusOK {
+			t.Fatalf("%s status = %d", path, decResp.StatusCode)
+		}
 	}
 }
 

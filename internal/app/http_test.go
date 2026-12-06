@@ -9,13 +9,15 @@ import (
 	"time"
 
 	"github.com/pacoricci/mock-ai-go/internal/chat"
+	"github.com/pacoricci/mock-ai-go/internal/decision"
 	"github.com/pacoricci/mock-ai-go/internal/openai"
+	"github.com/pacoricci/mock-ai-go/internal/openrouter"
 )
 
 func TestNewHTTPHandlerServesDocumentation(t *testing.T) {
 	handler := newHTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
-	}), http.NotFoundHandler(), http.NotFoundHandler())
+	}), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler())
 
 	tests := []struct {
 		name        string
@@ -48,7 +50,7 @@ func TestNewHTTPHandlerServesDocumentation(t *testing.T) {
 }
 
 func TestNewHTTPHandlerServesHealthz(t *testing.T) {
-	handler := newHTTPHandler(http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler())
+	handler := newHTTPHandler(http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler())
 
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
 		t.Run(method, func(t *testing.T) {
@@ -88,7 +90,7 @@ func TestNewHTTPHandlerServesHealthz(t *testing.T) {
 func TestNewHTTPHandlerKeepsOpenAIRoute(t *testing.T) {
 	handler := newHTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
-	}), http.NotFoundHandler(), http.NotFoundHandler())
+	}), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler())
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 
@@ -120,7 +122,7 @@ func TestNewHTTPHandlerServesResponsesFunctionCall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewHandler() error = %v", err)
 	}
-	handler := newHTTPHandler(openAIHandler, http.NotFoundHandler(), http.NotFoundHandler())
+	handler := newHTTPHandler(openAIHandler, http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler())
 	body := `{
 		"model":"mock-chat-model",
 		"input":[{"type":"message","role":"user","content":"What's the weather like in San Francisco?"}],
@@ -160,5 +162,32 @@ func TestNewHTTPHandlerServesResponsesFunctionCall(t *testing.T) {
 	}
 	if _, ok := arguments["location"].(string); !ok {
 		t.Fatalf("arguments = %#v", arguments)
+	}
+}
+
+func TestNewHTTPHandlerRoutesDecisionEndpoints(t *testing.T) {
+	decisionModel, err := decision.NewMockModel("mock-decision-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decisionRegistry, err := decision.NewRegistry(decisionModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	openRouterHandler, err := openrouter.NewHandler(decisionRegistry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := newHTTPHandler(http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), openRouterHandler)
+
+	body := `{"model":"mock-decision-model","state":"ticket","questions":{"urgent":{"type":"noul"}}}`
+	for _, path := range []string{"/api/alpha/decisions", "/api/v1/systemone", "/alpha/decisions", "/v1/systemone"} {
+		t.Run(path, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("POST %s status = %d, want 200; body = %s", path, recorder.Code, recorder.Body.String())
+			}
+		})
 	}
 }

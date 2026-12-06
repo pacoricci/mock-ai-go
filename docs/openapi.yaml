@@ -2,13 +2,14 @@ openapi: 3.0.3
 info:
   title: mock-ai-go API
   description: |
-    Synthetic text, embeddings, and function calling through OpenAI-compatible
-    APIs and Anthropic Messages.
+    Synthetic text, embeddings, function calling, and structured decisions
+    through OpenAI-compatible APIs, Anthropic Messages, and OpenRouter
+    Decisions / System One endpoints.
     SSE defaults to an 800 ms initial delay and 100 ms between content chunks with
     uniform jitter of plus or minus 20 ms. Configure SSE_INITIAL_DELAY, SSE_DELAY,
     and SSE_DELAY_JITTER on the server; set all three to 0s to disable pacing.
     Non-streaming JSON responses do not simulate generation latency.
-  version: 1.7.0
+  version: 1.8.0
 servers:
   - url: /
     description: Server hosting this specification
@@ -18,8 +19,9 @@ paths:
       summary: List registered mock models
       operationId: listModels
       description: |
-        Returns all registered chat models (configured through MODEL_ID or MODEL_IDS)
-        followed by the configured embedding model (EMBEDDING_MODEL_ID).
+        Returns all registered chat models (configured through MODEL_ID or MODEL_IDS),
+        followed by the configured embedding model (EMBEDDING_MODEL_ID) and decision
+        models (DECISION_MODEL_ID or DECISION_MODEL_IDS).
       responses:
         '200':
           description: Registered mock models in registration order.
@@ -39,7 +41,7 @@ paths:
           required: true
           schema:
             type: string
-          description: Registered chat or embedding model ID.
+          description: Registered chat, embedding, or decision model ID.
       responses:
         '200':
           description: The matching mock model entry.
@@ -395,8 +397,157 @@ paths:
           $ref: '#/components/responses/ModelNotFound'
         '500':
           $ref: '#/components/responses/ModelFailure'
+  /api/alpha/decisions:
+    post:
+      summary: Evaluate structured decisions (OpenRouter Decisions API)
+      operationId: createApiAlphaDecisions
+      description: |
+        Evaluates a shared application state against typed questions (noul, choice,
+        score, box) and returns deterministic synthetic answers with calibrated
+        probabilities. Supports optional base64 PNG/JPEG assets referenced in state,
+        instructions, or criteria. Responses are JSON and unpaced.
+        The same contract is also served at POST /api/v1/systemone,
+        POST /alpha/decisions, and POST /v1/systemone.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecisionsRequest'
+            example:
+              model: mock-decision-model
+              state:
+                customer_tier: enterprise
+                ticket: Checkout page shows a blank screen after clicking Pay.
+              questions:
+                is_bug:
+                  type: noul
+                  instructions: Is the customer reporting a software defect?
+                team:
+                  type: choice
+                  instructions: Which team should own this ticket?
+                  criteria:
+                    payments: Checkout and billing issues.
+                    frontend: Rendering and layout issues.
+                urgency:
+                  type: score
+                  instructions: How urgent is this ticket?
+                  criteria:
+                    - Can wait for the next release
+                    - Should be fixed this week
+                    - Blocking revenue right now
+      responses:
+        '200':
+          description: Deterministic decision answers and synthetic usage.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DecisionsResponse'
+        '400':
+          $ref: '#/components/responses/OpenRouterError'
+        '404':
+          $ref: '#/components/responses/OpenRouterError'
+        '405':
+          $ref: '#/components/responses/OpenRouterError'
+        '413':
+          $ref: '#/components/responses/OpenRouterError'
+        '500':
+          $ref: '#/components/responses/OpenRouterError'
+  /api/v1/systemone:
+    post:
+      summary: Evaluate structured decisions (OpenRouter System One compatibility endpoint)
+      operationId: createApiV1SystemOne
+      description: |
+        TypeSafe SDK compatible System One endpoint sharing the same request,
+        response, and deterministic evaluation contract as POST /api/alpha/decisions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecisionsRequest'
+      responses:
+        '200':
+          description: Deterministic decision answers and synthetic usage.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DecisionsResponse'
+        '400':
+          $ref: '#/components/responses/OpenRouterError'
+        '404':
+          $ref: '#/components/responses/OpenRouterError'
+        '405':
+          $ref: '#/components/responses/OpenRouterError'
+        '413':
+          $ref: '#/components/responses/OpenRouterError'
+        '500':
+          $ref: '#/components/responses/OpenRouterError'
+  /alpha/decisions:
+    post:
+      summary: Short alias for POST /api/alpha/decisions
+      operationId: createAlphaDecisions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecisionsRequest'
+      responses:
+        '200':
+          description: Deterministic decision answers and synthetic usage.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DecisionsResponse'
+        '400':
+          $ref: '#/components/responses/OpenRouterError'
+        '404':
+          $ref: '#/components/responses/OpenRouterError'
+        '405':
+          $ref: '#/components/responses/OpenRouterError'
+        '413':
+          $ref: '#/components/responses/OpenRouterError'
+        '500':
+          $ref: '#/components/responses/OpenRouterError'
+  /v1/systemone:
+    post:
+      summary: Short alias for POST /api/v1/systemone
+      operationId: createV1SystemOne
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecisionsRequest'
+      responses:
+        '200':
+          description: Deterministic decision answers and synthetic usage.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DecisionsResponse'
+        '400':
+          $ref: '#/components/responses/OpenRouterError'
+        '404':
+          $ref: '#/components/responses/OpenRouterError'
+        '405':
+          $ref: '#/components/responses/OpenRouterError'
+        '413':
+          $ref: '#/components/responses/OpenRouterError'
+        '500':
+          $ref: '#/components/responses/OpenRouterError'
 components:
   responses:
+    OpenRouterError:
+      description: |
+        OpenRouter JSON error envelope. Invalid or unsupported requests return 400;
+        unknown models or subpaths return 404; non-POST methods return 405 with
+        Allow POST; bodies over 1 MiB return 413; unexpected failures return 500.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/OpenRouterErrorResponse'
     AnthropicError:
       description: |
         Anthropic error envelope. Invalid or unsupported requests return 400;
@@ -1597,3 +1748,312 @@ components:
             code:
               type: string
               nullable: true
+    OpenRouterErrorResponse:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          required:
+            - code
+            - message
+          properties:
+            code:
+              type: integer
+            message:
+              type: string
+    DecisionsImageAsset:
+      type: object
+      additionalProperties: false
+      required:
+        - format
+        - data_base64
+      properties:
+        type:
+          type: string
+          enum: [image]
+        format:
+          type: string
+          enum: [png, jpg, jpeg]
+        data_base64:
+          type: string
+          minLength: 1
+    DecisionsNoulQuestion:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+      properties:
+        type:
+          type: string
+          enum: [noul]
+        instructions:
+          nullable: true
+          oneOf:
+            - type: string
+            - type: object
+            - type: array
+        criteria:
+          type: object
+          nullable: true
+          additionalProperties: false
+          properties:
+            true:
+              nullable: true
+              oneOf:
+                - type: string
+                - type: object
+                - type: array
+            false:
+              nullable: true
+              oneOf:
+                - type: string
+                - type: object
+                - type: array
+    DecisionsChoiceQuestion:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - criteria
+      properties:
+        type:
+          type: string
+          enum: [choice]
+        instructions:
+          nullable: true
+          oneOf:
+            - type: string
+            - type: object
+            - type: array
+        criteria:
+          type: object
+          minProperties: 1
+          maxProperties: 255
+          additionalProperties:
+            nullable: true
+            oneOf:
+              - type: string
+              - type: object
+              - type: array
+    DecisionsScoreQuestion:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - criteria
+      properties:
+        type:
+          type: string
+          enum: [score]
+        instructions:
+          nullable: true
+          oneOf:
+            - type: string
+            - type: object
+            - type: array
+        criteria:
+          type: array
+          minItems: 1
+          maxItems: 255
+          items:
+            oneOf:
+              - type: string
+              - type: object
+              - type: array
+    DecisionsBoxQuestion:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - instructions
+      properties:
+        type:
+          type: string
+          enum: [box]
+        instructions:
+          oneOf:
+            - type: string
+            - type: object
+            - type: array
+    DecisionsRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - model
+        - state
+        - questions
+      properties:
+        model:
+          type: string
+        state:
+          oneOf:
+            - type: string
+            - type: object
+            - type: array
+        questions:
+          type: object
+          minProperties: 1
+          maxProperties: 256
+          additionalProperties:
+            oneOf:
+              - $ref: '#/components/schemas/DecisionsNoulQuestion'
+              - $ref: '#/components/schemas/DecisionsChoiceQuestion'
+              - $ref: '#/components/schemas/DecisionsScoreQuestion'
+              - $ref: '#/components/schemas/DecisionsBoxQuestion'
+        assets:
+          type: object
+          nullable: true
+          maxProperties: 64
+          additionalProperties:
+            $ref: '#/components/schemas/DecisionsImageAsset'
+        provider:
+          type: object
+          nullable: true
+        session_id:
+          type: string
+          nullable: true
+          maxLength: 256
+        trace:
+          type: object
+          nullable: true
+        user:
+          type: string
+          nullable: true
+          maxLength: 256
+    DecisionsNoulAnswer:
+      type: object
+      required:
+        - type
+        - noul
+      properties:
+        type:
+          type: string
+          enum: [noul]
+        noul:
+          type: number
+          format: double
+    DecisionsChoiceAnswer:
+      type: object
+      required:
+        - type
+        - choice
+        - probabilities
+        - confidence
+      properties:
+        type:
+          type: string
+          enum: [choice]
+        choice:
+          type: string
+        probabilities:
+          type: object
+          additionalProperties:
+            type: number
+            format: double
+        confidence:
+          type: number
+          format: double
+    DecisionsScoreAnswer:
+      type: object
+      required:
+        - type
+        - score
+        - probabilities
+        - legend
+        - confidence
+      properties:
+        type:
+          type: string
+          enum: [score]
+        score:
+          type: number
+          format: double
+        probabilities:
+          type: object
+          additionalProperties:
+            type: number
+            format: double
+        legend:
+          type: object
+          additionalProperties:
+            oneOf:
+              - type: string
+              - type: object
+              - type: array
+        confidence:
+          type: number
+          format: double
+    DecisionsBoxAnswer:
+      type: object
+      required:
+        - type
+        - box
+        - confidence
+      properties:
+        type:
+          type: string
+          enum: [box]
+        box:
+          type: object
+          required:
+            - top
+            - bottom
+            - left
+            - right
+          properties:
+            top:
+              type: number
+              format: double
+            bottom:
+              type: number
+              format: double
+            left:
+              type: number
+              format: double
+            right:
+              type: number
+              format: double
+        confidence:
+          type: number
+          format: double
+    DecisionsUsage:
+      type: object
+      required:
+        - input_tokens
+        - output_tokens
+        - cost
+      properties:
+        input_tokens:
+          type: integer
+        output_tokens:
+          type: integer
+        cost:
+          type: number
+          format: double
+    DecisionsResponse:
+      type: object
+      required:
+        - id
+        - model
+        - provider
+        - answers
+        - usage
+      properties:
+        id:
+          type: string
+        model:
+          type: string
+        provider:
+          type: string
+        answers:
+          type: object
+          additionalProperties:
+            oneOf:
+              - $ref: '#/components/schemas/DecisionsNoulAnswer'
+              - $ref: '#/components/schemas/DecisionsChoiceAnswer'
+              - $ref: '#/components/schemas/DecisionsScoreAnswer'
+              - $ref: '#/components/schemas/DecisionsBoxAnswer'
+        usage:
+          $ref: '#/components/schemas/DecisionsUsage'

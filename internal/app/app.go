@@ -14,10 +14,12 @@ import (
 	"github.com/pacoricci/mock-ai-go/internal/anthropic"
 	"github.com/pacoricci/mock-ai-go/internal/chat"
 	"github.com/pacoricci/mock-ai-go/internal/config"
+	"github.com/pacoricci/mock-ai-go/internal/decision"
 	"github.com/pacoricci/mock-ai-go/internal/diagnostics"
 	"github.com/pacoricci/mock-ai-go/internal/embedding"
 	"github.com/pacoricci/mock-ai-go/internal/model"
 	"github.com/pacoricci/mock-ai-go/internal/openai"
+	"github.com/pacoricci/mock-ai-go/internal/openrouter"
 )
 
 const (
@@ -73,11 +75,33 @@ func Start(output io.Writer, cfg config.Config) (*Server, error) {
 		return nil, fmt.Errorf("create embeddings handler: %w", err)
 	}
 
+	decisionModelIDs := cfg.ResolvedDecisionModelIDs()
+	decisionModels := make([]decision.Model, 0, len(decisionModelIDs))
+	for _, decisionID := range decisionModelIDs {
+		decisionModel, err := decision.NewMockModel(decisionID)
+		if err != nil {
+			return nil, fmt.Errorf("create decision model: %w", err)
+		}
+		decisionModels = append(decisionModels, decisionModel)
+	}
+	decisionRegistry, err := decision.NewRegistry(decisionModels...)
+	if err != nil {
+		return nil, fmt.Errorf("create decision registry: %w", err)
+	}
+	openRouterHandler, err := openrouter.NewHandler(decisionRegistry)
+	if err != nil {
+		return nil, fmt.Errorf("create OpenRouter handler: %w", err)
+	}
+
+	extraModels := make([]model.Info, 0, 1+len(decisionModels))
+	extraModels = append(extraModels, model.Info{ID: embeddingModel.ID(), Kind: model.KindEmbedding})
+	extraModels = append(extraModels, decisionRegistry.List()...)
+
 	handler, err := openai.NewHandler(registry, openai.ResponseStoreOptions{
 		TTL:        cfg.ResponseStoreTTL,
 		MaxEntries: cfg.ResponseStoreMaxEntries,
 		MaxBytes:   cfg.ResponseStoreMaxBytes,
-	}, model.Info{ID: embeddingModel.ID(), Kind: model.KindEmbedding})
+	}, extraModels...)
 	if err != nil {
 		return nil, fmt.Errorf("create OpenAI handler: %w", err)
 	}
@@ -115,7 +139,7 @@ func Start(output io.Writer, cfg config.Config) (*Server, error) {
 
 	baseCtx, cancelBase := context.WithCancel(context.Background())
 	httpServer := &http.Server{
-		Handler:           newHTTPHandler(handler, anthropicHandler, embeddingHandler),
+		Handler:           newHTTPHandler(handler, anthropicHandler, embeddingHandler, openRouterHandler),
 		ReadHeaderTimeout: httpReadHeaderTimeout,
 		IdleTimeout:       httpIdleTimeout,
 		BaseContext:       func(net.Listener) context.Context { return baseCtx },
@@ -227,13 +251,21 @@ func (s *Server) observe(httpDone <-chan error) {
 	}
 }
 
-func newHTTPHandler(openAIHandler, anthropicHandler, embeddingHandler http.Handler) http.Handler {
+func newHTTPHandler(openAIHandler, anthropicHandler, embeddingHandler, openRouterHandler http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", serveHealthz)
 	mux.Handle("/v1/embeddings", embeddingHandler)
 	mux.Handle("/v1/embeddings/", embeddingHandler)
 	mux.Handle("/v1/messages", anthropicHandler)
 	mux.Handle("/v1/messages/", anthropicHandler)
+	mux.Handle("/v1/systemone", openRouterHandler)
+	mux.Handle("/v1/systemone/", openRouterHandler)
+	mux.Handle("/alpha/decisions", openRouterHandler)
+	mux.Handle("/alpha/decisions/", openRouterHandler)
+	mux.Handle("/api/v1/systemone", openRouterHandler)
+	mux.Handle("/api/v1/systemone/", openRouterHandler)
+	mux.Handle("/api/alpha/decisions", openRouterHandler)
+	mux.Handle("/api/alpha/decisions/", openRouterHandler)
 	mux.Handle("/v1/", openAIHandler)
 	mux.Handle("/", docs.NewHandler())
 	return mux

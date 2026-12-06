@@ -7,8 +7,10 @@
 | `PPROF_ADDR` | empty | Private pprof/metrics listener, e.g. `127.0.0.1:6060`. |
 | `MODEL_ID` | `mock-chat-model` | Single model for Chat, Responses, and Messages. Cannot be combined with `MODEL_IDS`. |
 | `MODEL_IDS` | empty | Optional comma-separated list of chat model IDs registered for Chat, Responses, Messages, and `/v1/models`. Cannot be combined with `MODEL_ID`. |
-| `EMBEDDING_MODEL_ID` | `mock-embedding-model` | Separate model ID for embeddings (must be distinct from chat model IDs). |
+| `EMBEDDING_MODEL_ID` | `mock-embedding-model` | Separate model ID for embeddings (must be distinct from chat and decision model IDs). |
 | `EMBEDDING_DIMENSIONS` | `1536` | Default and maximum requested embedding length, from 1 through 4096. |
+| `DECISION_MODEL_ID` | `mock-decision-model` | Single model ID for OpenRouter Decisions / System One endpoints (must be distinct from chat and embedding model IDs). Cannot be combined with `DECISION_MODEL_IDS`. |
+| `DECISION_MODEL_IDS` | empty | Optional comma-separated list of decision model IDs registered for Decisions / System One and `/v1/models`. Cannot be combined with `DECISION_MODEL_ID`. |
 | `DEFAULT_COMPLETION_TOKENS` | `32` | Budget when a request omits its output-token limit, for structured output or plain text with length sampling disabled. |
 | `MAX_COMPLETION_TOKENS` | `4096` | Maximum generated words per request. |
 | `TEXT_MIN_TOKENS` | `128` | Minimum sampled plain-text word count, capped by the request's output-token limit. |

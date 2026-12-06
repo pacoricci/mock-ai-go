@@ -4,14 +4,15 @@ Official SDK tests use local HTTP/SSE servers and dummy keys; no provider access
 is needed. Their dependencies live in separate Go modules under `tests/`.
 
 ```sh
-make check                 # Service and both SDK suites, plus vet.
+make check                 # Service and all SDK suites, plus vet.
 make lint
 make test-openai-sdk       # OpenAI only.
 make test-anthropic-sdk    # Anthropic only.
+make test-openrouter-sdk   # OpenRouter Decisions / System One only.
 ```
 
 Root `go test ./...` covers only the service module; `make test` and `make check`
-run the service and both SDK suites with `-race`. The first run downloads dependencies.
+run the service and all SDK suites with `-race`. The first run downloads dependencies.
 
 ## Covered contracts
 
@@ -19,6 +20,7 @@ run the service and both SDK suites with `-race`. The first run downloads depend
 | --- | --- | --- |
 | `tests/openai-sdk` | `openai-go/v3` v3.111.0 | Chat, Responses, tools, structured text, embeddings, and typed errors. |
 | `tests/anthropic-sdk` | `anthropic-sdk-go` v1.84.0 | Messages, tools, replay, typed errors, and cancellation. |
+| `tests/openrouter-sdk` | `OpenRouterTeam/go-sdk` v0.9.180 | Alpha Decisions, System One parity, `noul`/`choice`/`score`/`box`, assets, and typed errors. |
 
 Both check JSON/SSE content and usage agreement, event ordering, Unicode argument
 fragments, parallel and named tools, replay with reordered results, concurrent

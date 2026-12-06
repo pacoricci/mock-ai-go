@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pacoricci/mock-ai-go/internal/decision"
 	"github.com/pacoricci/mock-ai-go/internal/embedding"
 )
 
@@ -17,6 +18,8 @@ func TestFromEnv(t *testing.T) {
 	t.Setenv("MODEL_IDS", "")
 	t.Setenv("EMBEDDING_MODEL_ID", "custom-embedding")
 	t.Setenv("EMBEDDING_DIMENSIONS", "256")
+	t.Setenv("DECISION_MODEL_ID", "custom-decision")
+	t.Setenv("DECISION_MODEL_IDS", "")
 	t.Setenv("DEFAULT_COMPLETION_TOKENS", "24")
 	t.Setenv("MAX_COMPLETION_TOKENS", "2048")
 	t.Setenv("TEXT_MIN_TOKENS", "128")
@@ -41,6 +44,8 @@ func TestFromEnv(t *testing.T) {
 		ModelIDs:                []string{"custom-model"},
 		EmbeddingModelID:        "custom-embedding",
 		EmbeddingDimensions:     256,
+		DecisionModelID:         "custom-decision",
+		DecisionModelIDs:        []string{"custom-decision"},
 		DefaultCompletionTokens: 24,
 		MaxCompletionTokens:     2048,
 		MinTextTokens:           128,
@@ -67,6 +72,8 @@ func TestFromEnvUsesDefault(t *testing.T) {
 		"MODEL_IDS",
 		"EMBEDDING_MODEL_ID",
 		"EMBEDDING_DIMENSIONS",
+		"DECISION_MODEL_ID",
+		"DECISION_MODEL_IDS",
 		"DEFAULT_COMPLETION_TOKENS",
 		"MAX_COMPLETION_TOKENS",
 		"TEXT_MIN_TOKENS",
@@ -94,6 +101,8 @@ func TestFromEnvUsesDefault(t *testing.T) {
 		ModelIDs:                []string{defaultModelID},
 		EmbeddingModelID:        embedding.DefaultModelID,
 		EmbeddingDimensions:     embedding.DefaultDimensions,
+		DecisionModelID:         decision.DefaultModelID,
+		DecisionModelIDs:        []string{decision.DefaultModelID},
 		DefaultCompletionTokens: defaultCompletionTokens,
 		MaxCompletionTokens:     defaultMaxCompletionTokens,
 		MinTextTokens:           defaultMinTextTokens,
@@ -126,6 +135,26 @@ func TestFromEnvParsesMultipleModelIDs(t *testing.T) {
 	fallback := Config{ModelID: "single-model"}
 	if !reflect.DeepEqual(fallback.ChatModelIDs(), []string{"single-model"}) {
 		t.Fatalf("ChatModelIDs() fallback = %#v", fallback.ChatModelIDs())
+	}
+}
+
+func TestFromEnvParsesMultipleDecisionModelIDs(t *testing.T) {
+	t.Setenv("DECISION_MODEL_ID", "")
+	t.Setenv("DECISION_MODEL_IDS", "typesafe/jev-1.14, google/gemini-decision-1")
+
+	cfg, err := FromEnv()
+	if err != nil {
+		t.Fatalf("FromEnv() error = %v", err)
+	}
+	want := []string{"typesafe/jev-1.14", "google/gemini-decision-1"}
+	if cfg.DecisionModelID != "typesafe/jev-1.14" || !reflect.DeepEqual(cfg.DecisionModelIDs, want) || !reflect.DeepEqual(cfg.ResolvedDecisionModelIDs(), want) {
+		t.Fatalf("decision models = %q / %#v, want %#v", cfg.DecisionModelID, cfg.DecisionModelIDs, want)
+	}
+	if !reflect.DeepEqual((Config{}).ResolvedDecisionModelIDs(), []string{decision.DefaultModelID}) {
+		t.Fatalf("default ResolvedDecisionModelIDs() = %#v", (Config{}).ResolvedDecisionModelIDs())
+	}
+	if !reflect.DeepEqual((Config{DecisionModelID: "jev-latest"}).ResolvedDecisionModelIDs(), []string{"jev-latest"}) {
+		t.Fatalf("single ResolvedDecisionModelIDs() = %#v", (Config{DecisionModelID: "jev-latest"}).ResolvedDecisionModelIDs())
 	}
 }
 
@@ -198,6 +227,11 @@ func TestFromEnvRejectsInvalidValues(t *testing.T) {
 		{name: "duplicate in model list", values: map[string]string{"MODEL_IDS": "a, a"}, message: "duplicate model ID"},
 		{name: "invalid UTF-8 model list", values: map[string]string{"MODEL_IDS": "a,\xff"}, message: "valid UTF-8"},
 		{name: "embedding matches chat model", values: map[string]string{"MODEL_IDS": "a,shared", "EMBEDDING_MODEL_ID": "shared"}, message: "must be distinct"},
+		{name: "blank decision model", values: map[string]string{"DECISION_MODEL_ID": " "}, message: "DECISION_MODEL_ID must not be blank"},
+		{name: "both decision model id and list", values: map[string]string{"DECISION_MODEL_ID": "a", "DECISION_MODEL_IDS": "b"}, message: "cannot both be set"},
+		{name: "duplicate in decision list", values: map[string]string{"DECISION_MODEL_IDS": "d1, d1"}, message: "duplicate model ID"},
+		{name: "decision matches chat model", values: map[string]string{"MODEL_ID": "shared", "DECISION_MODEL_ID": "shared"}, message: "must be distinct from chat model IDs"},
+		{name: "decision matches embedding model", values: map[string]string{"EMBEDDING_MODEL_ID": "shared", "DECISION_MODEL_ID": "shared"}, message: "must be distinct from EMBEDDING_MODEL_ID"},
 		{name: "default tokens", values: map[string]string{"DEFAULT_COMPLETION_TOKENS": "zero"}, message: "DEFAULT_COMPLETION_TOKENS"},
 		{name: "max tokens", values: map[string]string{"MAX_COMPLETION_TOKENS": "0"}, message: "MAX_COMPLETION_TOKENS"},
 		{name: "negative text minimum", values: map[string]string{"TEXT_MIN_TOKENS": "-1"}, message: "TEXT_MIN_TOKENS"},
