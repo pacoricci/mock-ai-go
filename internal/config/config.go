@@ -4,8 +4,11 @@ package config
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pacoricci/mock-ai-go/internal/embedding"
 )
@@ -33,6 +36,7 @@ type Config struct {
 	HTTPAddress             string
 	PPROFAddress            string
 	ModelID                 string
+	ModelIDs                []string
 	EmbeddingModelID        string
 	EmbeddingDimensions     int
 	DefaultCompletionTokens int
@@ -46,6 +50,17 @@ type Config struct {
 	ResponseStoreTTL        time.Duration
 	ResponseStoreMaxEntries int
 	ResponseStoreMaxBytes   int64
+}
+
+// ChatModelIDs returns the configured chat model IDs in registration order.
+// When ModelIDs is empty, it falls back to ModelID.
+func (c Config) ChatModelIDs() []string {
+	if len(c.ModelIDs) > 0 {
+		ids := make([]string, len(c.ModelIDs))
+		copy(ids, c.ModelIDs)
+		return ids
+	}
+	return []string{c.ModelID}
 }
 
 // FromEnv returns configuration populated from environment variables.
@@ -105,6 +120,10 @@ func FromEnv() (Config, error) {
 		return Config{}, err
 	}
 
+	chatModelIDs, err := chatModelIDsFromEnv()
+	if err != nil {
+		return Config{}, err
+	}
 	embeddingDimensions, err := positiveIntFromEnv("EMBEDDING_DIMENSIONS", embedding.DefaultDimensions)
 	if err != nil {
 		return Config{}, err
@@ -116,6 +135,9 @@ func FromEnv() (Config, error) {
 	if _, err := embedding.NewMockModel(embeddingID, embeddingDimensions); err != nil {
 		return Config{}, err
 	}
+	if slices.Contains(chatModelIDs, embeddingID) {
+		return Config{}, fmt.Errorf("EMBEDDING_MODEL_ID must be distinct from chat model IDs")
+	}
 
 	return Config{
 		EmbeddingModelID:        embeddingID,
@@ -123,7 +145,8 @@ func FromEnv() (Config, error) {
 		Name:                    envOrDefault("APP_NAME", defaultName),
 		HTTPAddress:             envOrDefault("HTTP_ADDR", defaultHTTPAddress),
 		PPROFAddress:            os.Getenv("PPROF_ADDR"),
-		ModelID:                 envOrDefault("MODEL_ID", defaultModelID),
+		ModelID:                 chatModelIDs[0],
+		ModelIDs:                chatModelIDs,
 		DefaultCompletionTokens: defaultTokens,
 		MaxCompletionTokens:     maxTokens,
 		MinTextTokens:           minTextTokens,
@@ -136,6 +159,45 @@ func FromEnv() (Config, error) {
 		ResponseStoreMaxEntries: responseStoreMaxEntries,
 		ResponseStoreMaxBytes:   responseStoreMaxBytes,
 	}, nil
+}
+
+func chatModelIDsFromEnv() ([]string, error) {
+	single := os.Getenv("MODEL_ID")
+	list := os.Getenv("MODEL_IDS")
+	if single != "" && list != "" {
+		return nil, fmt.Errorf("MODEL_ID and MODEL_IDS cannot both be set")
+	}
+	if list == "" {
+		if single == "" {
+			return []string{defaultModelID}, nil
+		}
+		if strings.TrimSpace(single) == "" {
+			return nil, fmt.Errorf("MODEL_ID must not be blank")
+		}
+		if !utf8.ValidString(single) {
+			return nil, fmt.Errorf("MODEL_ID must be valid UTF-8")
+		}
+		return []string{single}, nil
+	}
+
+	parts := strings.Split(list, ",")
+	ids := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for _, part := range parts {
+		id := strings.TrimSpace(part)
+		if id == "" {
+			return nil, fmt.Errorf("MODEL_IDS must not contain empty model IDs")
+		}
+		if !utf8.ValidString(id) {
+			return nil, fmt.Errorf("MODEL_IDS must contain valid UTF-8 model IDs")
+		}
+		if _, exists := seen[id]; exists {
+			return nil, fmt.Errorf("MODEL_IDS must not contain duplicate model ID %q", id)
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 func nonNegativeIntFromEnv(name string, fallback int) (int, error) {

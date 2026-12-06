@@ -9,6 +9,13 @@ length and content. Responses does not expose a seed field.
 See [text length configuration](configuration.md#text-length) for fixed-size mode.
 The JSON request body limit is 1 MiB, including whitespace.
 
+## Models
+
+`GET /v1/models` returns the registered chat models and embedding model in
+registration order, and `GET /v1/models/{model}` retrieves one entry by ID (or
+returns HTTP 404 with `model_not_found`). Configure multiple chat model IDs with
+`MODEL_IDS`; see [configuration](configuration.md).
+
 ## Chat Completions
 
 ```sh
@@ -17,8 +24,10 @@ curl -N http://localhost:8080/v1/chat/completions \
   -d '{"model":"mock-chat-model","messages":[{"role":"user","content":"Hello"}],"seed":42,"stream":true,"stream_options":{"include_usage":true}}'
 ```
 
-Omit `stream` for JSON. SSE ends with a finish choice, optional usage in an
-empty-choices chunk, and `[DONE]`.
+Omit `stream` for JSON. Message `content` accepts a string, `null`, or an array
+of content parts (`text` and `refusal` parts are concatenated; non-text parts
+such as `image_url` are ignored). SSE ends with a finish choice, optional usage
+in an empty-choices chunk, and `[DONE]`.
 
 Chat completion IDs are opaque and include a random handler namespace, so
 separate processes and restarts do not reuse IDs. Every chunk of one stream
@@ -26,10 +35,11 @@ shares its response ID. The namespace does not affect generated text or pacing.
 
 Tool responses contain `message.content: null`, `message.tool_calls`, and
 `finish_reason: "tool_calls"`. Replay the assistant message followed by one
-`{"role":"tool","tool_call_id":"…","content":"…"}` per result. Content must
-be a string. Results may be reordered after their calls; unknown IDs, duplicate
-calls/results, and results preceding calls are rejected. Use `tool_choice:
-"none"` for a text follow-up. Legacy `functions` and `function_call` are rejected.
+`{"role":"tool","tool_call_id":"…","content":"…"}` per result. Content accepts
+a string or text content parts. Results may be reordered after their calls;
+unknown IDs, duplicate calls/results, and results preceding calls are rejected.
+Use `tool_choice: "none"` for a text follow-up. Legacy `functions` and
+`function_call` are rejected.
 
 Streaming calls begin with an index, ID, type, and name. Concatenate subsequent
 `delta.tool_calls` argument fragments by index before parsing JSON.

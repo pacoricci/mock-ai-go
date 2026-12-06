@@ -23,11 +23,13 @@ var (
 // It is safe for concurrent reads after construction.
 type Registry struct {
 	models map[string]Model
+	order  []model.Info
 }
 
 // NewRegistry constructs a registry and rejects invalid or duplicate models.
 func NewRegistry(models ...Model) (*Registry, error) {
 	byID := make(map[string]Model, len(models))
+	order := make([]model.Info, 0, len(models))
 
 	for _, chatModel := range models {
 		value := reflect.ValueOf(chatModel)
@@ -50,13 +52,22 @@ func NewRegistry(models ...Model) (*Registry, error) {
 		}
 
 		byID[info.ID] = chatModel
+		order = append(order, info)
 	}
 
-	return &Registry{models: byID}, nil
+	return &Registry{models: byID, order: order}, nil
 }
 
 // Get returns the chat model registered with id.
 func (r *Registry) Get(id string) (Model, bool) {
 	chatModel, ok := r.models[id]
 	return chatModel, ok
+}
+
+// List returns metadata for all registered chat models in registration order.
+// Callers own the returned slice and may modify it freely.
+func (r *Registry) List() []model.Info {
+	listed := make([]model.Info, len(r.order))
+	copy(listed, r.order)
+	return listed
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/pacoricci/mock-ai-go/internal/chat"
+	"github.com/pacoricci/mock-ai-go/internal/model"
 )
 
 // ErrNilChatRegistry indicates that the HTTP handler has no chat models.
@@ -25,6 +26,7 @@ const (
 // Handler serves the OpenAI-compatible HTTP API.
 type Handler struct {
 	chatModels      *chat.Registry
+	models          modelCatalog
 	mux             *http.ServeMux
 	now             func() time.Time
 	sequence        atomic.Uint64
@@ -33,8 +35,9 @@ type Handler struct {
 	newResponseID   func() (string, error)
 }
 
-// NewHandler constructs an OpenAI-compatible HTTP handler.
-func NewHandler(chatModels *chat.Registry, storeOptions ResponseStoreOptions) (*Handler, error) {
+// NewHandler constructs an OpenAI-compatible HTTP handler. ExtraModels adds
+// non-chat models such as embeddings to the /v1/models catalog.
+func NewHandler(chatModels *chat.Registry, storeOptions ResponseStoreOptions, extraModels ...model.Info) (*Handler, error) {
 	if chatModels == nil {
 		return nil, ErrNilChatRegistry
 	}
@@ -50,11 +53,18 @@ func NewHandler(chatModels *chat.Registry, storeOptions ResponseStoreOptions) (*
 		newResponseID:   generateResponseID,
 		chatIDNamespace: strings.TrimPrefix(chatIDNamespace, responseIDPrefix),
 	}
+	catalog, err := newModelCatalog(chatModels, extraModels, handler.now().Unix())
+	if err != nil {
+		return nil, fmt.Errorf("create model catalog: %w", err)
+	}
+	handler.models = catalog
 	store, err := newMemoryResponseStore(storeOptions, func() time.Time { return handler.now() })
 	if err != nil {
 		return nil, fmt.Errorf("create response store: %w", err)
 	}
 	handler.responseStore = store
+	handler.mux.HandleFunc("GET /v1/models", handler.listModels)
+	handler.mux.HandleFunc("GET /v1/models/{model...}", handler.getModel)
 	handler.mux.HandleFunc("POST /v1/chat/completions", handler.createChatCompletion)
 	handler.mux.HandleFunc("POST /v1/responses", handler.createResponse)
 

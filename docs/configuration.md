@@ -5,8 +5,9 @@
 | `APP_NAME` | `mock-ai-go` | Startup name. |
 | `HTTP_ADDR` | `:8080` | HTTP listen address. |
 | `PPROF_ADDR` | empty | Private pprof/metrics listener, e.g. `127.0.0.1:6060`. |
-| `MODEL_ID` | `mock-chat-model` | Model for Chat, Responses, and Messages. |
-| `EMBEDDING_MODEL_ID` | `mock-embedding-model` | Separate model ID for embeddings. |
+| `MODEL_ID` | `mock-chat-model` | Single model for Chat, Responses, and Messages. Cannot be combined with `MODEL_IDS`. |
+| `MODEL_IDS` | empty | Optional comma-separated list of chat model IDs registered for Chat, Responses, Messages, and `/v1/models`. Cannot be combined with `MODEL_ID`. |
+| `EMBEDDING_MODEL_ID` | `mock-embedding-model` | Separate model ID for embeddings (must be distinct from chat model IDs). |
 | `EMBEDDING_DIMENSIONS` | `1536` | Default and maximum requested embedding length, from 1 through 4096. |
 | `DEFAULT_COMPLETION_TOKENS` | `32` | Budget when a request omits its output-token limit, for structured output or plain text with length sampling disabled. |
 | `MAX_COMPLETION_TOKENS` | `4096` | Maximum generated words per request. |

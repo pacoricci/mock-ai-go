@@ -8,11 +8,49 @@ info:
     uniform jitter of plus or minus 20 ms. Configure SSE_INITIAL_DELAY, SSE_DELAY,
     and SSE_DELAY_JITTER on the server; set all three to 0s to disable pacing.
     Non-streaming JSON responses do not simulate generation latency.
-  version: 1.6.0
+  version: 1.7.0
 servers:
   - url: /
     description: Server hosting this specification
 paths:
+  /v1/models:
+    get:
+      summary: List registered mock models
+      operationId: listModels
+      description: |
+        Returns all registered chat models (configured through MODEL_ID or MODEL_IDS)
+        followed by the configured embedding model (EMBEDDING_MODEL_ID).
+      responses:
+        '200':
+          description: Registered mock models in registration order.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelListResponse'
+        '405':
+          description: Method not allowed.
+  /v1/models/{model}:
+    get:
+      summary: Retrieve a registered mock model
+      operationId: getModel
+      parameters:
+        - in: path
+          name: model
+          required: true
+          schema:
+            type: string
+          description: Registered chat or embedding model ID.
+      responses:
+        '200':
+          description: The matching mock model entry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Model'
+        '404':
+          $ref: '#/components/responses/ModelNotFound'
+        '405':
+          description: Method not allowed.
   /v1/embeddings:
     post:
       summary: Create deterministic synthetic embeddings
@@ -442,6 +480,33 @@ components:
           type: string
           nullable: true
           description: Accepted and ignored.
+    Model:
+      type: object
+      required: [id, object, created, owned_by]
+      properties:
+        id:
+          type: string
+          example: mock-chat-model
+        object:
+          type: string
+          enum: [model]
+        created:
+          type: integer
+          format: int64
+        owned_by:
+          type: string
+          example: mock-ai-go
+    ModelListResponse:
+      type: object
+      required: [object, data]
+      properties:
+        object:
+          type: string
+          enum: [list]
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Model'
     EmbeddingResponse:
       type: object
       required: [object, data, model, usage]
@@ -700,7 +765,7 @@ components:
           type: array
           minItems: 1
           items:
-            $ref: '#/components/schemas/ChatCompletionMessage'
+            $ref: '#/components/schemas/ChatCompletionInputMessage'
         response_format:
           $ref: '#/components/schemas/ChatOutputFormat'
         max_completion_tokens:
@@ -792,6 +857,45 @@ components:
             arguments:
               type: string
               description: A complete JSON argument string; SSE sends incremental fragments.
+    ChatContentPart:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          type: string
+          description: Supported text parts are text and refusal; non-text parts such as image_url are ignored.
+        text:
+          type: string
+          description: Required when type is text.
+        refusal:
+          type: string
+          description: Required when type is refusal.
+      additionalProperties: true
+    ChatCompletionInputMessage:
+      type: object
+      required:
+        - role
+      properties:
+        role:
+          type: string
+          description: Message role, such as user, system, assistant, or tool.
+        content:
+          nullable: true
+          description: String, array of content parts (text and refusal are concatenated; non-text parts are ignored), or null. Tool messages require non-null content.
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                $ref: '#/components/schemas/ChatContentPart'
+        tool_calls:
+          type: array
+          description: Function calls on assistant messages.
+          items:
+            $ref: '#/components/schemas/ChatToolCall'
+        tool_call_id:
+          type: string
+          description: Required on role=tool messages; must match an earlier assistant call.
     ChatCompletionMessage:
       type: object
       required:

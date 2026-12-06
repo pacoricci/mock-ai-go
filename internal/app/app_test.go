@@ -268,6 +268,94 @@ func TestShutdownCancelsActiveSSEStreamOnTimeout(t *testing.T) {
 	}
 }
 
+func TestStartServesMultipleChatModelsAndModelCatalog(t *testing.T) {
+	server, err := Start(io.Discard, config.Config{
+		Name:                    "test-app",
+		HTTPAddress:             "127.0.0.1:0",
+		ModelIDs:                []string{"gpt-4o-mock", "claude-mock"},
+		EmbeddingModelID:        "embed-mock",
+		EmbeddingDimensions:     16,
+		DefaultCompletionTokens: 8,
+		MaxCompletionTokens:     64,
+		StreamTokensPerChunk:    2,
+		ResponseStoreTTL:        time.Hour,
+		ResponseStoreMaxEntries: 1_000,
+		ResponseStoreMaxBytes:   8 << 20,
+	})
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = server.Shutdown(ctx)
+	})
+
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	baseURL := "http://" + server.HTTPAddress()
+
+	modelsResp, err := client.Get(baseURL + "/v1/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalog struct {
+		Object string `json:"object"`
+		Data   []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	decodeErr := json.NewDecoder(modelsResp.Body).Decode(&catalog)
+	_ = modelsResp.Body.Close()
+	if decodeErr != nil {
+		t.Fatal(decodeErr)
+	}
+	wantIDs := []string{"gpt-4o-mock", "claude-mock", "embed-mock"}
+	if modelsResp.StatusCode != http.StatusOK || catalog.Object != "list" || len(catalog.Data) != len(wantIDs) {
+		t.Fatalf("GET /v1/models = %d %+v", modelsResp.StatusCode, catalog)
+	}
+	for index, wantID := range wantIDs {
+		if catalog.Data[index].ID != wantID {
+			t.Fatalf("catalog.Data[%d].ID = %q, want %q", index, catalog.Data[index].ID, wantID)
+		}
+	}
+
+	chatResp, err := client.Post(baseURL+"/v1/chat/completions", "application/json",
+		strings.NewReader(`{"model":"gpt-4o-mock","messages":[{"role":"user","content":"Hello"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = chatResp.Body.Close()
+	if chatResp.StatusCode != http.StatusOK {
+		t.Fatalf("chat status = %d", chatResp.StatusCode)
+	}
+
+	anthropicReq, err := http.NewRequest(http.MethodPost, baseURL+"/v1/messages",
+		strings.NewReader(`{"model":"claude-mock","max_tokens":8,"messages":[{"role":"user","content":"Hello"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	anthropicReq.Header.Set("Content-Type", "application/json")
+	anthropicReq.Header.Set("anthropic-version", "2023-06-01")
+	anthropicResp, err := client.Do(anthropicReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = anthropicResp.Body.Close()
+	if anthropicResp.StatusCode != http.StatusOK {
+		t.Fatalf("anthropic status = %d", anthropicResp.StatusCode)
+	}
+
+	embedResp, err := client.Post(baseURL+"/v1/embeddings", "application/json",
+		strings.NewReader(`{"model":"embed-mock","input":"Hello"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = embedResp.Body.Close()
+	if embedResp.StatusCode != http.StatusOK {
+		t.Fatalf("embeddings status = %d", embedResp.StatusCode)
+	}
+}
+
 func TestRunWithDiagnostics(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	output := notifyingWriter{ready: make(chan struct{})}

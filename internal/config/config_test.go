@@ -1,6 +1,7 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ func TestFromEnv(t *testing.T) {
 	t.Setenv("HTTP_ADDR", "127.0.0.1:9000")
 	t.Setenv("PPROF_ADDR", "127.0.0.1:6060")
 	t.Setenv("MODEL_ID", "custom-model")
+	t.Setenv("MODEL_IDS", "")
 	t.Setenv("EMBEDDING_MODEL_ID", "custom-embedding")
 	t.Setenv("EMBEDDING_DIMENSIONS", "256")
 	t.Setenv("DEFAULT_COMPLETION_TOKENS", "24")
@@ -36,6 +38,7 @@ func TestFromEnv(t *testing.T) {
 		HTTPAddress:             "127.0.0.1:9000",
 		PPROFAddress:            "127.0.0.1:6060",
 		ModelID:                 "custom-model",
+		ModelIDs:                []string{"custom-model"},
 		EmbeddingModelID:        "custom-embedding",
 		EmbeddingDimensions:     256,
 		DefaultCompletionTokens: 24,
@@ -50,7 +53,7 @@ func TestFromEnv(t *testing.T) {
 		ResponseStoreMaxEntries: 250,
 		ResponseStoreMaxBytes:   1 << 20,
 	}
-	if cfg != want {
+	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("FromEnv() = %#v, want %#v", cfg, want)
 	}
 }
@@ -61,6 +64,7 @@ func TestFromEnvUsesDefault(t *testing.T) {
 		"HTTP_ADDR",
 		"PPROF_ADDR",
 		"MODEL_ID",
+		"MODEL_IDS",
 		"EMBEDDING_MODEL_ID",
 		"EMBEDDING_DIMENSIONS",
 		"DEFAULT_COMPLETION_TOKENS",
@@ -87,6 +91,7 @@ func TestFromEnvUsesDefault(t *testing.T) {
 		HTTPAddress:             defaultHTTPAddress,
 		PPROFAddress:            "",
 		ModelID:                 defaultModelID,
+		ModelIDs:                []string{defaultModelID},
 		EmbeddingModelID:        embedding.DefaultModelID,
 		EmbeddingDimensions:     embedding.DefaultDimensions,
 		DefaultCompletionTokens: defaultCompletionTokens,
@@ -101,8 +106,26 @@ func TestFromEnvUsesDefault(t *testing.T) {
 		ResponseStoreMaxEntries: defaultResponseStoreEntries,
 		ResponseStoreMaxBytes:   defaultResponseStoreBytes,
 	}
-	if cfg != want {
+	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("FromEnv() = %#v, want %#v", cfg, want)
+	}
+}
+
+func TestFromEnvParsesMultipleModelIDs(t *testing.T) {
+	t.Setenv("MODEL_ID", "")
+	t.Setenv("MODEL_IDS", "gpt-4o, claude-sonnet-4-5 , org/custom-model")
+
+	cfg, err := FromEnv()
+	if err != nil {
+		t.Fatalf("FromEnv() error = %v", err)
+	}
+	want := []string{"gpt-4o", "claude-sonnet-4-5", "org/custom-model"}
+	if cfg.ModelID != "gpt-4o" || !reflect.DeepEqual(cfg.ModelIDs, want) || !reflect.DeepEqual(cfg.ChatModelIDs(), want) {
+		t.Fatalf("models = %q / %#v, want %#v", cfg.ModelID, cfg.ModelIDs, want)
+	}
+	fallback := Config{ModelID: "single-model"}
+	if !reflect.DeepEqual(fallback.ChatModelIDs(), []string{"single-model"}) {
+		t.Fatalf("ChatModelIDs() fallback = %#v", fallback.ChatModelIDs())
 	}
 }
 
@@ -169,6 +192,12 @@ func TestFromEnvRejectsInvalidValues(t *testing.T) {
 		{name: "embedding zero", values: map[string]string{"EMBEDDING_DIMENSIONS": "0"}, message: "EMBEDDING_DIMENSIONS"},
 		{name: "embedding too large", values: map[string]string{"EMBEDDING_DIMENSIONS": "4097"}, message: "EMBEDDING_DIMENSIONS"},
 		{name: "embedding blank model", values: map[string]string{"EMBEDDING_MODEL_ID": " "}, message: "must not be blank"},
+		{name: "blank chat model", values: map[string]string{"MODEL_ID": " "}, message: "MODEL_ID must not be blank"},
+		{name: "both model id and list", values: map[string]string{"MODEL_ID": "a", "MODEL_IDS": "b"}, message: "cannot both be set"},
+		{name: "empty entry in model list", values: map[string]string{"MODEL_IDS": "a,,b"}, message: "empty model IDs"},
+		{name: "duplicate in model list", values: map[string]string{"MODEL_IDS": "a, a"}, message: "duplicate model ID"},
+		{name: "invalid UTF-8 model list", values: map[string]string{"MODEL_IDS": "a,\xff"}, message: "valid UTF-8"},
+		{name: "embedding matches chat model", values: map[string]string{"MODEL_IDS": "a,shared", "EMBEDDING_MODEL_ID": "shared"}, message: "must be distinct"},
 		{name: "default tokens", values: map[string]string{"DEFAULT_COMPLETION_TOKENS": "zero"}, message: "DEFAULT_COMPLETION_TOKENS"},
 		{name: "max tokens", values: map[string]string{"MAX_COMPLETION_TOKENS": "0"}, message: "MAX_COMPLETION_TOKENS"},
 		{name: "negative text minimum", values: map[string]string{"TEXT_MIN_TOKENS": "-1"}, message: "TEXT_MIN_TOKENS"},

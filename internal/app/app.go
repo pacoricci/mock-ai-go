@@ -16,6 +16,7 @@ import (
 	"github.com/pacoricci/mock-ai-go/internal/config"
 	"github.com/pacoricci/mock-ai-go/internal/diagnostics"
 	"github.com/pacoricci/mock-ai-go/internal/embedding"
+	"github.com/pacoricci/mock-ai-go/internal/model"
 	"github.com/pacoricci/mock-ai-go/internal/openai"
 )
 
@@ -39,7 +40,7 @@ type Server struct {
 // to terminate. Address methods return the resolved listener addresses, which
 // is useful when the configuration requests an ephemeral port.
 func Start(output io.Writer, cfg config.Config) (*Server, error) {
-	chatModel, err := chat.NewMockModel(cfg.ModelID, chat.MockOptions{
+	mockOptions := chat.MockOptions{
 		DefaultCompletionTokens: cfg.DefaultCompletionTokens,
 		MaxCompletionTokens:     cfg.MaxCompletionTokens,
 		MinTextTokens:           cfg.MinTextTokens,
@@ -48,25 +49,19 @@ func Start(output io.Writer, cfg config.Config) (*Server, error) {
 		StreamDelay:             cfg.StreamDelay,
 		StreamDelayJitter:       cfg.StreamDelayJitter,
 		StreamInitialDelay:      cfg.StreamInitialDelay,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("create chat model: %w", err)
 	}
-	registry, err := chat.NewRegistry(chatModel)
+	modelIDs := cfg.ChatModelIDs()
+	chatModels := make([]chat.Model, 0, len(modelIDs))
+	for _, modelID := range modelIDs {
+		chatModel, err := chat.NewMockModel(modelID, mockOptions)
+		if err != nil {
+			return nil, fmt.Errorf("create chat model: %w", err)
+		}
+		chatModels = append(chatModels, chatModel)
+	}
+	registry, err := chat.NewRegistry(chatModels...)
 	if err != nil {
 		return nil, fmt.Errorf("create chat registry: %w", err)
-	}
-	handler, err := openai.NewHandler(registry, openai.ResponseStoreOptions{
-		TTL:        cfg.ResponseStoreTTL,
-		MaxEntries: cfg.ResponseStoreMaxEntries,
-		MaxBytes:   cfg.ResponseStoreMaxBytes,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("create OpenAI handler: %w", err)
-	}
-	anthropicHandler, err := anthropic.NewHandler(registry)
-	if err != nil {
-		return nil, fmt.Errorf("create Anthropic handler: %w", err)
 	}
 
 	embeddingModel, err := embedding.NewMockModel(cfg.EmbeddingModelID, cfg.EmbeddingDimensions)
@@ -76,6 +71,19 @@ func Start(output io.Writer, cfg config.Config) (*Server, error) {
 	embeddingHandler, err := openai.NewEmbeddingsHandler(embeddingModel)
 	if err != nil {
 		return nil, fmt.Errorf("create embeddings handler: %w", err)
+	}
+
+	handler, err := openai.NewHandler(registry, openai.ResponseStoreOptions{
+		TTL:        cfg.ResponseStoreTTL,
+		MaxEntries: cfg.ResponseStoreMaxEntries,
+		MaxBytes:   cfg.ResponseStoreMaxBytes,
+	}, model.Info{ID: embeddingModel.ID(), Kind: model.KindEmbedding})
+	if err != nil {
+		return nil, fmt.Errorf("create OpenAI handler: %w", err)
+	}
+	anthropicHandler, err := anthropic.NewHandler(registry)
+	if err != nil {
+		return nil, fmt.Errorf("create Anthropic handler: %w", err)
 	}
 
 	listener, err := net.Listen("tcp", cfg.HTTPAddress)

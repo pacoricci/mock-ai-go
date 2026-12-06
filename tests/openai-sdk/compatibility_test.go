@@ -15,6 +15,7 @@ import (
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/responses"
 	"github.com/pacoricci/mock-ai-go/internal/chat"
+	"github.com/pacoricci/mock-ai-go/internal/model"
 	mockopenai "github.com/pacoricci/mock-ai-go/internal/openai"
 )
 
@@ -423,4 +424,103 @@ func TestResponsesStoreFalse(t *testing.T) {
 	params.PreviousResponseID = openai.String(result.ID)
 	_, err = client.Responses.New(ctx, params)
 	assertAPIError(t, err, http.StatusBadRequest, "previous_response_id", "previous_response_not_found")
+}
+
+func TestChatCompletionsContentParts(t *testing.T) {
+	t.Parallel()
+	client, ctx := newClient(t)
+
+	plain, err := client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
+		Model: modelID,
+		Messages: []openai.ChatCompletionMessageParamUnion{
+			openai.UserMessage("Hello, café 世界"),
+		},
+		Seed: openai.Int(42),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	parts, err := client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
+		Model: modelID,
+		Messages: []openai.ChatCompletionMessageParamUnion{
+			openai.UserMessage([]openai.ChatCompletionContentPartUnionParam{
+				openai.TextContentPart("Hello, "),
+				openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{
+					URL: "https://example.com/ignored.png",
+				}),
+				openai.TextContentPart("café 世界"),
+			}),
+		},
+		Seed: openai.Int(42),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parts.Choices[0].Message.Content != plain.Choices[0].Message.Content || !reflect.DeepEqual(parts.Usage, plain.Usage) {
+		t.Fatalf("content parts = %+v, want same text and usage as %+v", parts, plain)
+	}
+}
+
+func TestModelsListAndGet(t *testing.T) {
+	t.Parallel()
+	first, err := chat.NewMockModel(modelID, chat.MockOptions{
+		DefaultCompletionTokens: 16, MaxCompletionTokens: 64, StreamTokensPerChunk: 4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := chat.NewMockModel("gpt-4o-mock", chat.MockOptions{
+		DefaultCompletionTokens: 16, MaxCompletionTokens: 64, StreamTokensPerChunk: 4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := chat.NewRegistry(first, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := mockopenai.NewHandler(
+		registry,
+		mockopenai.ResponseStoreOptions{TTL: time.Hour, MaxEntries: 100, MaxBytes: 1 << 20},
+		model.Info{ID: "mock-embedding-model", Kind: model.KindEmbedding},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	client := openai.NewClient(
+		option.WithBaseURL(server.URL+"/v1/"),
+		option.WithAPIKey("mock-api-key"),
+		option.WithHTTPClient(server.Client()),
+		option.WithMaxRetries(0),
+	)
+
+	page, err := client.Models.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantIDs := []string{modelID, "gpt-4o-mock", "mock-embedding-model"}
+	if len(page.Data) != len(wantIDs) {
+		t.Fatalf("Models.List() = %+v", page.Data)
+	}
+	for index, wantID := range wantIDs {
+		if page.Data[index].ID != wantID || page.Data[index].OwnedBy != "mock-ai-go" || page.Data[index].Created <= 0 {
+			t.Fatalf("page.Data[%d] = %+v, want %q", index, page.Data[index], wantID)
+		}
+	}
+
+	got, err := client.Models.Get(ctx, "gpt-4o-mock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != "gpt-4o-mock" || got.OwnedBy != "mock-ai-go" {
+		t.Fatalf("Models.Get() = %+v", got)
+	}
+
+	_, err = client.Models.Get(ctx, "missing")
+	assertAPIError(t, err, http.StatusNotFound, "model", "model_not_found")
 }

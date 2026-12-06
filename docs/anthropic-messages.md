@@ -9,7 +9,7 @@ and nonempty `anthropic-beta` return 400. Authentication headers are ignored.
 
 | Field | Mock behavior |
 | --- | --- |
-| `model` | Required registered model ID, normally `mock-chat-model`; unknown IDs return 404. No automatic Claude aliases. |
+| `model` | Required registered model ID (`MODEL_ID` or `MODEL_IDS`, normally `mock-chat-model`); unknown IDs return 404. No automatic Claude aliases. |
 | `max_tokens` | Required positive integer within `MAX_COMPLETION_TOKENS`. Zero/cache warming is unsupported. |
 | `messages` | Nonempty history of `user` and `assistant` messages. Must start and end with `user`; assistant prefill is unsupported. Consecutive messages with the same role are combined into one turn. |
 | `content` | Nonempty text string or nonempty list of supported blocks: `text`, assistant `tool_use`, user `tool_result`. Text blocks must be nonempty. |

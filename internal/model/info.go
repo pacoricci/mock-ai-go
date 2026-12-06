@@ -7,6 +7,8 @@ type Kind string
 const (
 	// KindChat identifies a model that can generate chat completions.
 	KindChat Kind = "chat"
+	// KindEmbedding identifies a model that can generate text embeddings.
+	KindEmbedding Kind = "embedding"
 )
 
 // Info contains the minimal metadata needed to identify a model.

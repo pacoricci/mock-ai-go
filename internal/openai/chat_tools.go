@@ -26,13 +26,6 @@ type chatFunctionCall struct {
 	Arguments string `json:"arguments"`
 }
 
-func chatMessageText(message chatCompletionMessage) string {
-	if message.Content == nil {
-		return ""
-	}
-	return *message.Content
-}
-
 func normalizeChatTools(request chatCompletionRequest) (functionToolConfig, *responseRequestError) {
 	for _, field := range []struct {
 		name string
@@ -90,13 +83,13 @@ func normalizeChatTools(request chatCompletionRequest) (functionToolConfig, *res
 	return config, nil
 }
 
-func prepareChatTools(request chatCompletionRequest, domain chat.Request) (chat.ToolRequest, *responseRequestError, error) {
+func prepareChatTools(request chatCompletionRequest, messages []normalizedChatMessage, domain chat.Request) (chat.ToolRequest, *responseRequestError, error) {
 	config, requestError := normalizeChatTools(request)
 	if requestError != nil {
 		return chat.ToolRequest{}, requestError, nil
 	}
 	hasToolHistory := false
-	for _, message := range request.Messages {
+	for _, message := range messages {
 		if message.Role == "tool" || len(message.ToolCalls) > 0 || message.ToolCallID != "" {
 			hasToolHistory = true
 			break
@@ -105,7 +98,7 @@ func prepareChatTools(request chatCompletionRequest, domain chat.Request) (chat.
 	if len(request.Tools) == 0 && !hasToolHistory {
 		return chat.ToolRequest{Request: domain, Choice: config.Choice, ParallelToolCalls: config.ParallelToolCalls}, nil, nil
 	}
-	items, requestError := chatContextItems(request.Messages)
+	items, requestError := chatContextItems(messages)
 	if requestError != nil {
 		return chat.ToolRequest{}, requestError, nil
 	}
@@ -125,7 +118,7 @@ func prepareChatTools(request chatCompletionRequest, domain chat.Request) (chat.
 	return chat.ToolRequest{Request: domain, Tools: config.DomainTools, Choice: config.Choice, ParallelToolCalls: config.ParallelToolCalls}, nil, nil
 }
 
-func chatContextItems(messages []chatCompletionMessage) ([]chat.ContextItem, *responseRequestError) {
+func chatContextItems(messages []normalizedChatMessage) ([]chat.ContextItem, *responseRequestError) {
 	items := make([]chat.ContextItem, 0, len(messages))
 	for index, message := range messages {
 		param := fmt.Sprintf("messages.%d", index)
@@ -133,17 +126,17 @@ func chatContextItems(messages []chatCompletionMessage) ([]chat.ContextItem, *re
 			return nil, newResponseRequestError("Only assistant messages may contain tool_calls", param+".tool_calls", "invalid_value")
 		}
 		if message.Role == "tool" {
-			if strings.TrimSpace(message.ToolCallID) == "" || message.Content == nil {
-				return nil, newResponseRequestError("Tool messages require tool_call_id and string content", param, "invalid_value")
+			if strings.TrimSpace(message.ToolCallID) == "" || !message.HasContent {
+				return nil, newResponseRequestError("Tool messages require tool_call_id and content", param, "invalid_value")
 			}
-			items = append(items, chat.ContextItem{Type: chat.ContextItemFunctionCallOutput, CallID: message.ToolCallID, Content: []chat.ContextContent{{Type: "output", Text: *message.Content}}})
+			items = append(items, chat.ContextItem{Type: chat.ContextItemFunctionCallOutput, CallID: message.ToolCallID, Content: []chat.ContextContent{{Type: "output", Text: message.Text}}})
 			continue
 		}
 		if message.ToolCallID != "" {
 			return nil, newResponseRequestError("tool_call_id requires role tool", param+".tool_call_id", "invalid_value")
 		}
-		if message.Content != nil || len(message.ToolCalls) == 0 {
-			items = append(items, chat.ContextItem{Type: chat.ContextItemMessage, Role: message.Role, Content: []chat.ContextContent{{Type: "text", Text: chatMessageText(message)}}})
+		if message.HasContent || len(message.ToolCalls) == 0 {
+			items = append(items, chat.ContextItem{Type: chat.ContextItemMessage, Role: message.Role, Content: []chat.ContextContent{{Type: "text", Text: message.Text}}})
 		}
 		for callIndex, call := range message.ToolCalls {
 			if call.Type != "function" || strings.TrimSpace(call.ID) == "" || strings.TrimSpace(call.Function.Name) == "" || !json.Valid([]byte(call.Function.Arguments)) {

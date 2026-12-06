@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/pacoricci/mock-ai-go/internal/model"
@@ -11,8 +12,9 @@ import (
 func TestRegistry(t *testing.T) {
 	t.Parallel()
 
-	chatModel := stubModel{info: model.Info{ID: "mock-chat-model", Kind: model.KindChat}}
-	registry, err := NewRegistry(chatModel)
+	first := stubModel{info: model.Info{ID: "mock-chat-model", Kind: model.KindChat}}
+	second := stubModel{info: model.Info{ID: "gpt-4o-mock", Kind: model.KindChat}}
+	registry, err := NewRegistry(first, second)
 	if err != nil {
 		t.Fatalf("NewRegistry() error = %v", err)
 	}
@@ -21,11 +23,21 @@ func TestRegistry(t *testing.T) {
 	if !ok {
 		t.Fatal("Get() did not find registered model")
 	}
-	if got.Info() != chatModel.Info() {
-		t.Fatalf("Get().Info() = %#v, want %#v", got.Info(), chatModel.Info())
+	if got.Info() != first.Info() {
+		t.Fatalf("Get().Info() = %#v, want %#v", got.Info(), first.Info())
 	}
 	if _, ok := registry.Get("missing"); ok {
 		t.Fatal("Get() found an unregistered model")
+	}
+
+	listed := registry.List()
+	want := []model.Info{first.Info(), second.Info()}
+	if !reflect.DeepEqual(listed, want) {
+		t.Fatalf("List() = %#v, want %#v", listed, want)
+	}
+	listed[0].ID = "mutated"
+	if !reflect.DeepEqual(registry.List(), want) {
+		t.Fatal("mutating List() result affected the registry")
 	}
 }
 
