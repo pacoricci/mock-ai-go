@@ -17,8 +17,8 @@ run the service and both SDK suites with `-race`. The first run downloads depend
 
 | Suite | Pinned SDK | Coverage |
 | --- | --- | --- |
-| `tests/openai-sdk` | `openai-go/v3` v3.68.0 | Chat, Responses, tools, structured text, embeddings, and typed errors. |
-| `tests/anthropic-sdk` | `anthropic-sdk-go` v1.76.0 | Messages, tools, replay, typed errors, and cancellation. |
+| `tests/openai-sdk` | `openai-go/v3` v3.111.0 | Chat, Responses, tools, structured text, embeddings, and typed errors. |
+| `tests/anthropic-sdk` | `anthropic-sdk-go` v1.84.0 | Messages, tools, replay, typed errors, and cancellation. |
 
 Both check JSON/SSE content and usage agreement, event ordering, Unicode argument
 fragments, parallel and named tools, replay with reordered results, concurrent
