@@ -12,11 +12,17 @@ import (
 	"time"
 )
 
+const (
+	readHeaderTimeout = 5 * time.Second
+	idleTimeout       = 60 * time.Second
+)
+
 // Server is a running diagnostics HTTP server.
 type Server struct {
-	server   *http.Server
-	listener net.Listener
-	done     chan error
+	server     *http.Server
+	listener   net.Listener
+	cancelBase context.CancelFunc
+	done       chan error
 }
 
 // Start starts a diagnostics server on address.
@@ -26,18 +32,24 @@ func Start(address string) (*Server, error) {
 		return nil, err
 	}
 
+	baseCtx, cancelBase := context.WithCancel(context.Background())
 	server := &Server{
 		server: &http.Server{
 			Handler:           NewHandler(),
-			ReadHeaderTimeout: 5 * time.Second,
+			ReadHeaderTimeout: readHeaderTimeout,
+			IdleTimeout:       idleTimeout,
+			BaseContext:       func(net.Listener) context.Context { return baseCtx },
 		},
-		listener: listener,
-		done:     make(chan error, 1),
+		listener:   listener,
+		cancelBase: cancelBase,
+		done:       make(chan error, 1),
 	}
 	go func() {
 		err := server.server.Serve(listener)
 		if errors.Is(err, http.ErrServerClosed) {
 			err = nil
+		} else {
+			cancelBase()
 		}
 		server.done <- err
 	}()
@@ -54,9 +66,17 @@ func (s *Server) Done() <-chan error {
 	return s.done
 }
 
-// Shutdown gracefully stops the diagnostics server.
+// Shutdown gracefully stops the diagnostics server. If ctx expires before
+// active handlers return, remaining request contexts and connections are closed.
 func (s *Server) Shutdown(ctx context.Context) error {
-	return s.server.Shutdown(ctx)
+	defer s.cancelBase()
+
+	err := s.server.Shutdown(ctx)
+	if err != nil {
+		s.cancelBase()
+		_ = s.server.Close()
+	}
+	return err
 }
 
 // NewHandler returns a private mux with pprof and runtime metric endpoints.

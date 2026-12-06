@@ -10,8 +10,8 @@ make test-openai-sdk       # OpenAI only.
 make test-anthropic-sdk    # Anthropic only.
 ```
 
-Root `go test ./...` covers only the service module. Run `go test -race ./...`
-inside either SDK module for its race checks. The first run downloads dependencies.
+Root `go test ./...` covers only the service module; `make test` and `make check`
+run the service and both SDK suites with `-race`. The first run downloads dependencies.
 
 ## Covered contracts
 

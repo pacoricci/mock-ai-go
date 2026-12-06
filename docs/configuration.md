@@ -57,7 +57,8 @@ SSE_INITIAL_DELAY=0s SSE_DELAY=0s SSE_DELAY_JITTER=0s make run
 JSON responses are unpaced. See [timing estimates](benchmarks.md#timing-and-metrics).
 
 On SIGINT or SIGTERM the service stops taking new connections and allows
-in-flight requests up to five seconds to finish.
+in-flight requests up to five seconds to finish before canceling remaining
+streams and closing open connections.
 
 ## Docker
 
@@ -65,7 +66,8 @@ in-flight requests up to five seconds to finish.
 `make docker-up` uses Compose; set `HTTP_HOST_PORT=8081` to change its host port.
 Both publish the port on the host loopback interface only.
 Pass server variables with `docker run --env` or Compose `environment`.
-The image's health check follows `HTTP_ADDR`. If you change the container port,
+The service exposes `GET /healthz` (`200 OK`, `{"status":"ok"}`), and the image's
+health check queries it using `HTTP_ADDR`. If you change the container port,
 update the target in `--publish` or Compose `ports`.
 
 ## Network access

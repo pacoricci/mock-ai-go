@@ -1,10 +1,12 @@
 package diagnostics
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestRuntimeMetrics(t *testing.T) {
@@ -53,5 +55,30 @@ func TestDiagnosticsRoutesRejectOtherMethods(t *testing.T) {
 
 	if recorder.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusMethodNotAllowed)
+	}
+}
+
+func TestServerStartAndShutdown(t *testing.T) {
+	t.Parallel()
+
+	server, err := Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	if server.server.IdleTimeout <= 0 {
+		t.Fatalf("IdleTimeout = %v, want positive duration", server.server.IdleTimeout)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := server.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown() error = %v", err)
+	}
+	select {
+	case err := <-server.Done():
+		if err != nil {
+			t.Fatalf("Done() error = %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("diagnostics server did not report shutdown")
 	}
 }

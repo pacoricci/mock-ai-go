@@ -19,12 +19,19 @@ import (
 	"github.com/pacoricci/mock-ai-go/internal/openai"
 )
 
+const (
+	httpReadHeaderTimeout = 5 * time.Second
+	httpIdleTimeout       = 60 * time.Second
+	shutdownGracePeriod   = 5 * time.Second
+)
+
 // Server owns the application listeners and their lifecycle. Callers that use
 // Start must call Shutdown and may observe unexpected termination through Done.
 type Server struct {
 	httpServer        *http.Server
 	listener          net.Listener
 	diagnosticsServer *diagnostics.Server
+	cancelBase        context.CancelFunc
 	done              chan error
 }
 
@@ -98,14 +105,18 @@ func Start(output io.Writer, cfg config.Config) (*Server, error) {
 		}
 	}
 
+	baseCtx, cancelBase := context.WithCancel(context.Background())
 	httpServer := &http.Server{
 		Handler:           newHTTPHandler(handler, anthropicHandler, embeddingHandler),
-		ReadHeaderTimeout: 5 * time.Second,
+		ReadHeaderTimeout: httpReadHeaderTimeout,
+		IdleTimeout:       httpIdleTimeout,
+		BaseContext:       func(net.Listener) context.Context { return baseCtx },
 	}
 	server := &Server{
 		httpServer:        httpServer,
 		listener:          listener,
 		diagnosticsServer: diagnosticsServer,
+		cancelBase:        cancelBase,
 		done:              make(chan error, 1),
 	}
 	httpDone := make(chan error, 1)
@@ -131,7 +142,7 @@ func Run(ctx context.Context, output io.Writer, cfg config.Config) error {
 	case err = <-server.Done():
 	case <-ctx.Done():
 	}
-	shutdownContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	shutdownContext, cancel := context.WithTimeout(context.Background(), shutdownGracePeriod)
 	defer cancel()
 	if shutdownErr := server.Shutdown(shutdownContext); shutdownErr != nil {
 		return errors.Join(err, fmt.Errorf("shutdown servers: %w", shutdownErr))
@@ -159,16 +170,28 @@ func (s *Server) Done() <-chan error {
 	return s.done
 }
 
-// Shutdown gracefully stops every listener owned by the server.
+// Shutdown gracefully stops every listener owned by the server. If ctx expires
+// before active requests finish, remaining request contexts are canceled and
+// open connections are closed.
 func (s *Server) Shutdown(ctx context.Context) error {
+	defer s.cancelBase()
+
+	shutdownHTTP := func() error {
+		err := s.httpServer.Shutdown(ctx)
+		if err != nil {
+			s.cancelBase()
+			_ = s.httpServer.Close()
+		}
+		return err
+	}
 	if s.diagnosticsServer == nil {
-		return s.httpServer.Shutdown(ctx)
+		return shutdownHTTP()
 	}
 	diagnosticsDone := make(chan error, 1)
 	go func() {
 		diagnosticsDone <- s.diagnosticsServer.Shutdown(ctx)
 	}()
-	return errors.Join(s.httpServer.Shutdown(ctx), <-diagnosticsDone)
+	return errors.Join(shutdownHTTP(), <-diagnosticsDone)
 }
 
 func (s *Server) observe(httpDone <-chan error) {
@@ -181,8 +204,11 @@ func (s *Server) observe(httpDone <-chan error) {
 	case err := <-httpDone:
 		if errors.Is(err, http.ErrServerClosed) {
 			err = nil
-		} else if err != nil {
-			err = fmt.Errorf("serve HTTP: %w", err)
+		} else {
+			s.cancelBase()
+			if err != nil {
+				err = fmt.Errorf("serve HTTP: %w", err)
+			}
 		}
 		s.done <- err
 	case err := <-diagnosticsDone:
@@ -195,6 +221,7 @@ func (s *Server) observe(httpDone <-chan error) {
 
 func newHTTPHandler(openAIHandler, anthropicHandler, embeddingHandler http.Handler) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", serveHealthz)
 	mux.Handle("/v1/embeddings", embeddingHandler)
 	mux.Handle("/v1/embeddings/", embeddingHandler)
 	mux.Handle("/v1/messages", anthropicHandler)
@@ -204,11 +231,25 @@ func newHTTPHandler(openAIHandler, anthropicHandler, embeddingHandler http.Handl
 	return mux
 }
 
+func serveHealthz(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	_, _ = io.WriteString(w, "{\"status\":\"ok\"}\n")
+}
+
 func shutdownDiagnostics(server *diagnostics.Server) {
 	if server == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownGracePeriod)
 	defer cancel()
 	_ = server.Shutdown(ctx)
 }

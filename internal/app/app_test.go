@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -38,6 +39,14 @@ func TestStartExposesResolvedAddressesAndServesHTTP(t *testing.T) {
 	}
 
 	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	health, err := client.Get("http://" + server.HTTPAddress() + "/healthz")
+	if err != nil {
+		t.Fatalf("GET healthz: %v", err)
+	}
+	_ = health.Body.Close()
+	if health.StatusCode != http.StatusOK {
+		t.Fatalf("GET healthz status = %d", health.StatusCode)
+	}
 	response, err := client.Get("http://" + server.HTTPAddress() + "/openapi.yaml")
 	if err != nil {
 		t.Fatalf("GET OpenAPI document: %v", err)
@@ -197,6 +206,65 @@ func TestShutdownStopsAcceptingDiagnosticsWhileHTTPDrains(t *testing.T) {
 	cancelStream()
 	if err := <-shutdownDone; err != nil {
 		t.Fatalf("shutdown after cancelling HTTP stream: %v", err)
+	}
+}
+
+func TestShutdownCancelsActiveSSEStreamOnTimeout(t *testing.T) {
+	server, err := Start(io.Discard, config.Config{
+		Name:                    "test-app",
+		HTTPAddress:             "127.0.0.1:0",
+		ModelID:                 "mock-chat-model",
+		DefaultCompletionTokens: 4,
+		MaxCompletionTokens:     64,
+		StreamTokensPerChunk:    1,
+		StreamDelay:             10 * time.Second,
+		ResponseStoreTTL:        time.Hour,
+		ResponseStoreMaxEntries: 1_000,
+		ResponseStoreMaxBytes:   8 << 20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	streamContext, cancelStream := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelStream()
+	request, err := http.NewRequestWithContext(streamContext, http.MethodPost,
+		"http://"+server.HTTPAddress()+"/v1/chat/completions",
+		strings.NewReader(`{"model":"mock-chat-model","messages":[{"role":"user","content":"Hello"}],"stream":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	stream, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stream.Body.Close() }()
+	if stream.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("expected an open event stream, got %s", stream.Status)
+	}
+
+	// Read the first chunk so the handler is blocked inside stream pacing.
+	buffer := make([]byte, 256)
+	if _, err := stream.Body.Read(buffer); err != nil {
+		t.Fatalf("read initial SSE chunk: %v", err)
+	}
+
+	shutdownContext, cancelShutdown := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancelShutdown()
+	if err := server.Shutdown(shutdownContext); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Shutdown() error = %v, want context.DeadlineExceeded", err)
+	}
+
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		_, _ = io.ReadAll(stream.Body)
+	}()
+	select {
+	case <-readDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("active SSE stream did not terminate after shutdown deadline expired")
 	}
 }
 

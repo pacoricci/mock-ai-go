@@ -3,6 +3,8 @@ package anthropic
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,14 +17,17 @@ import (
 	"github.com/pacoricci/mock-ai-go/internal/chat"
 )
 
+const idNamespaceRandomBytes = 16
+
 // ErrNilChatRegistry indicates that the Messages handler has no model registry.
 var ErrNilChatRegistry = errors.New("anthropic handler chat registry is nil")
 
 // Handler serves stateless Messages requests using a shared model registry.
 // Models must support concurrent calls. The handler retains no conversation history.
 type Handler struct {
-	models   *chat.Registry
-	sequence atomic.Uint64
+	models      *chat.Registry
+	idNamespace string
+	sequence    atomic.Uint64
 }
 
 // NewHandler constructs a Messages handler without adding models or taking ownership of them.
@@ -30,7 +35,28 @@ func NewHandler(models *chat.Registry) (*Handler, error) {
 	if models == nil {
 		return nil, ErrNilChatRegistry
 	}
-	return &Handler{models: models}, nil
+	namespace, err := generateIDNamespace()
+	if err != nil {
+		return nil, fmt.Errorf("create Anthropic ID namespace: %w", err)
+	}
+	return &Handler{models: models, idNamespace: namespace}, nil
+}
+
+func generateIDNamespace() (string, error) {
+	payload := make([]byte, idNamespaceRandomBytes)
+	if _, err := rand.Read(payload); err != nil {
+		return "", fmt.Errorf("generate ID namespace: %w", err)
+	}
+	return hex.EncodeToString(payload), nil
+}
+
+// Request and message IDs remain unique across handlers, processes, and restarts.
+func (h *Handler) requestID(sequence uint64) string {
+	return fmt.Sprintf("req_mock_%s_%x", h.idNamespace, sequence)
+}
+
+func (h *Handler) messageID(sequence uint64) string {
+	return fmt.Sprintf("msg_mock_%s_%x", h.idNamespace, sequence)
 }
 
 type messageUsage struct {
@@ -63,7 +89,7 @@ type errorDetail struct {
 // ServeHTTP validates and serves a Messages request, including protocol-specific errors.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	sequence := h.sequence.Add(1)
-	requestID := fmt.Sprintf("req_mock_%016x", sequence)
+	requestID := h.requestID(sequence)
 	w.Header().Set("request-id", requestID)
 	if r.URL.Path != "/v1/messages" {
 		writeError(w, requestID, http.StatusNotFound, "not_found_error", "Unknown Messages endpoint")
@@ -120,7 +146,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response := messageResponse{
-		ID: fmt.Sprintf("msg_mock_%016x", sequence), Type: "message", Role: "assistant", Model: request.Model, Content: []any{},
+		ID: h.messageID(sequence), Type: "message", Role: "assistant", Model: request.Model, Content: []any{},
 	}
 	if request.Stream {
 		streamMessage(w, r, requestID, response, domain.Request, model, plan)

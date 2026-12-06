@@ -89,8 +89,9 @@ Every response has `request-id`. Error bodies have this shape:
 
 Validation occurs before SSE headers. After streaming starts, model failures emit
 `event: error` without `message_stop`; HTTP status remains 200. Cancellation and
-write failure stop generation without a success event. Request/message IDs are
-unique within a handler lifetime; tool IDs are deterministic.
+write failure stop generation without a success event. Request and message IDs
+include a random handler namespace, so separate handlers, processes, and restarts
+do not reuse IDs; tool IDs are deterministic.
 
 Count-token, batch, and other Messages subpaths return 404. Bedrock, Vertex,
 and `ssebench` support for Messages are unavailable.

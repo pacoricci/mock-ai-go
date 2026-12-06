@@ -30,6 +30,6 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
   CMD address=${HTTP_ADDR:-:8080}; host=${address%:*}; port=${address##*:}; \
       case "$host" in ''|0.0.0.0) host=127.0.0.1 ;; '[::]') host='[::1]' ;; esac; \
-      wget -q -O /dev/null "http://$host:$port/openapi.yaml" || exit 1
+      wget -q -O /dev/null "http://$host:$port/healthz" || exit 1
 
 ENTRYPOINT ["/usr/local/bin/mock-ai-go"]

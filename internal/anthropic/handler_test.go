@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
@@ -408,4 +410,110 @@ func TestCancellationBeforeTerminalEvents(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMessageAndRequestIDsAreUniqueAcrossProcessesAndRestarts(t *testing.T) {
+	t.Parallel()
+	seenRequests := make(map[string]bool)
+	seenMessages := make(map[string]bool)
+	for process := range 3 {
+		command := exec.Command(os.Args[0], "-test.run=^TestAnthropicIDProcessHelper$")
+		command.Env = append(os.Environ(), "MOCK_AI_ANTHROPIC_IDENTITY_HELPER=1")
+		output, err := command.Output()
+		if err != nil {
+			t.Fatalf("process %d: %v", process, err)
+		}
+		var result struct {
+			RequestIDs []string `json:"request_ids"`
+			MessageIDs []string `json:"message_ids"`
+		}
+		if err := json.Unmarshal(output, &result); err != nil {
+			t.Fatalf("process %d JSON: %v", process, err)
+		}
+		if len(result.RequestIDs) != 10 || len(result.MessageIDs) != 8 {
+			t.Fatalf("process %d returned %d request IDs and %d message IDs, want 10 and 8", process, len(result.RequestIDs), len(result.MessageIDs))
+		}
+		for _, id := range result.RequestIDs {
+			if !strings.HasPrefix(id, "req_mock_") {
+				t.Fatalf("invalid request ID: %q", id)
+			}
+			if seenRequests[id] {
+				t.Fatalf("request ID reused across processes or handlers: %q", id)
+			}
+			seenRequests[id] = true
+		}
+		for _, id := range result.MessageIDs {
+			if !strings.HasPrefix(id, "msg_mock_") {
+				t.Fatalf("invalid message ID: %q", id)
+			}
+			if seenMessages[id] {
+				t.Fatalf("message ID reused across processes or handlers: %q", id)
+			}
+			seenMessages[id] = true
+		}
+	}
+}
+
+func TestAnthropicIDProcessHelper(t *testing.T) {
+	if os.Getenv("MOCK_AI_ANTHROPIC_IDENTITY_HELPER") != "1" {
+		return
+	}
+	model := newModel(t)
+	var result struct {
+		RequestIDs []string `json:"request_ids"`
+		MessageIDs []string `json:"message_ids"`
+	}
+	// Each independent handler starts its sequence at one.
+	for range 2 {
+		handler := newHandler(t, model)
+		for request := range 4 {
+			stream := request%2 == 1
+			extra := ""
+			if stream {
+				extra += `,"stream":true`
+			}
+			if request >= 2 {
+				extra += tools + `,"tool_choice":{"type":"any"}`
+			}
+			recorder := perform(handler, basicRequest(extra))
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+			}
+			result.RequestIDs = append(result.RequestIDs, recorder.Header().Get("request-id"))
+			if stream {
+				var messageID string
+				for line := range strings.SplitSeq(recorder.Body.String(), "\n") {
+					data, ok := strings.CutPrefix(line, "data: ")
+					if !ok {
+						continue
+					}
+					var event struct {
+						Type    string `json:"type"`
+						Message struct {
+							ID string `json:"id"`
+						} `json:"message"`
+					}
+					if err := json.Unmarshal([]byte(data), &event); err != nil {
+						t.Fatal(err)
+					}
+					if event.Type == "message_start" {
+						messageID = event.Message.ID
+						break
+					}
+				}
+				result.MessageIDs = append(result.MessageIDs, messageID)
+			} else {
+				result.MessageIDs = append(result.MessageIDs, decodeResponse(t, recorder).ID)
+			}
+		}
+		errRecorder := perform(handler, `{`)
+		if errRecorder.Code != http.StatusBadRequest {
+			t.Fatalf("error status=%d", errRecorder.Code)
+		}
+		result.RequestIDs = append(result.RequestIDs, errRecorder.Header().Get("request-id"))
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
+		t.Fatal(err)
+	}
+	os.Exit(0)
 }

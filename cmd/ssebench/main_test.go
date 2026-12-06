@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -149,5 +153,83 @@ func TestCommandValidatesScenarioFileAndReportsInterruptedRun(t *testing.T) {
 				t.Fatalf("interrupted run did not write its partial result: %q", stdout.String())
 			}
 		})
+	}
+}
+
+func TestRunHandlesSIGTERM(t *testing.T) {
+	// Exercise the real signal registration without signaling the test runner.
+	if scenarioPath := os.Getenv("SSEBENCH_TEST_SIGTERM_SCENARIO"); scenarioPath != "" {
+		os.Args = []string{"ssebench", "-scenario", scenarioPath}
+		os.Exit(run())
+	}
+	if runtime.GOOS == "windows" || runtime.GOOS == "plan9" {
+		t.Skip("requires POSIX signals")
+	}
+
+	connected := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"amber\"}}]}\n\n")
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case connected <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	scenarioPath := filepath.Join(t.TempDir(), "scenario.json")
+	value, err := json.Marshal(loadgen.Scenario{
+		Name: "sigterm-test", URL: server.URL,
+		Connections: 1, Duration: loadgen.Duration(10 * time.Second),
+		Request: loadgen.Request{Model: "mock-chat-model", MaxCompletionTokens: 16},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(scenarioPath, value, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestRunHandlesSIGTERM$")
+	cmd.Env = append(os.Environ(), "SSEBENCH_TEST_SIGTERM_SCENARIO="+scenarioPath)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-connected:
+	case <-time.After(3 * time.Second):
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("ssebench did not connect in time; stderr=%s", stderr.String())
+	}
+
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		_ = cmd.Wait()
+		t.Fatal(err)
+	}
+	waitErr := cmd.Wait()
+	var exitErr *exec.ExitError
+	if !errors.As(waitErr, &exitErr) || exitErr.ExitCode() != 1 {
+		t.Fatalf("Wait() error = %v, want exit code 1; stderr=%s", waitErr, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "scenario interrupted") {
+		t.Fatalf("stderr = %q, want interrupted notice", stderr.String())
+	}
+	if !json.Valid(stdout.Bytes()) {
+		t.Fatalf("stdout is not valid JSON after SIGTERM: %q", stdout.String())
 	}
 }

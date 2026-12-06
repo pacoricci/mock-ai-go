@@ -47,6 +47,44 @@ func TestNewHTTPHandlerServesDocumentation(t *testing.T) {
 	}
 }
 
+func TestNewHTTPHandlerServesHealthz(t *testing.T) {
+	handler := newHTTPHandler(http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler())
+
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		t.Run(method, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, httptest.NewRequest(method, "/healthz", nil))
+
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
+			}
+			if got := recorder.Header().Get("Content-Type"); got != "application/json" {
+				t.Fatalf("Content-Type = %q, want application/json", got)
+			}
+			if method == http.MethodGet {
+				var payload struct {
+					Status string `json:"status"`
+				}
+				if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+					t.Fatalf("decode healthz JSON: %v", err)
+				}
+				if payload.Status != "ok" {
+					t.Fatalf("status field = %q, want ok", payload.Status)
+				}
+			}
+		})
+	}
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/healthz", nil))
+	if recorder.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /healthz status = %d, want %d", recorder.Code, http.StatusMethodNotAllowed)
+	}
+	if allow := recorder.Header().Get("Allow"); allow != "GET, HEAD" {
+		t.Fatalf("POST /healthz Allow = %q, want %q", allow, "GET, HEAD")
+	}
+}
+
 func TestNewHTTPHandlerKeepsOpenAIRoute(t *testing.T) {
 	handler := newHTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
