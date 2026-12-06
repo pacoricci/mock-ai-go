@@ -2,6 +2,7 @@ package loadgen
 
 import (
 	"math"
+	"math/rand/v2"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -9,6 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 )
+
+const maxContentGapSamples = 100_000
 
 // Result is the machine-readable outcome of a scenario.
 type Result struct {
@@ -92,7 +95,7 @@ type counters struct {
 
 	mu            sync.Mutex
 	openLatencies []time.Duration
-	contentGaps   []time.Duration
+	contentGaps   latencyReservoir
 	errorSamples  []string
 }
 
@@ -128,7 +131,10 @@ func (c *counters) addContentGaps(gaps []time.Duration) {
 		return
 	}
 	c.mu.Lock()
-	c.contentGaps = append(c.contentGaps, gaps...)
+	if c.contentGaps.maxSamples == 0 {
+		c.contentGaps = newLatencyReservoir(maxContentGapSamples)
+	}
+	c.contentGaps.add(gaps)
 	c.mu.Unlock()
 }
 
@@ -152,7 +158,7 @@ func (c *counters) result(scenario Scenario, startedAt, finishedAt time.Time, el
 		InvalidEvents:     c.invalidEvents.Load(),
 		InvalidUsage:      c.invalidUsage.Load(),
 		OpenLatencyMillis: summarizeLatencies(c.openLatencies),
-		ContentGapMillis:  summarizeLatencies(c.contentGaps),
+		ContentGapMillis:  c.contentGaps.summary(),
 		ServerMetrics:     serverMetrics,
 		ErrorSamples:      c.errorSamples,
 	}
@@ -199,6 +205,63 @@ func currentEnvironment() Environment {
 		}
 	}
 	return environment
+}
+
+// A latencyReservoir bounds memory to maxSamples durations using deterministic
+// Algorithm R reservoir sampling while keeping count, min, and max exact.
+type latencyReservoir struct {
+	maxSamples int
+	count      uint64
+	min        time.Duration
+	max        time.Duration
+	samples    []time.Duration
+	rng        *rand.Rand
+}
+
+func newLatencyReservoir(maxSamples int) latencyReservoir {
+	return latencyReservoir{
+		maxSamples: maxSamples,
+		rng:        rand.New(rand.NewPCG(1, 2)),
+	}
+}
+
+func (r *latencyReservoir) add(values []time.Duration) {
+	for _, value := range values {
+		r.count++
+		if r.count == 1 {
+			r.min = value
+			r.max = value
+		} else {
+			if value < r.min {
+				r.min = value
+			}
+			if value > r.max {
+				r.max = value
+			}
+		}
+		if len(r.samples) < r.maxSamples {
+			r.samples = append(r.samples, value)
+			continue
+		}
+		if index := r.rng.Uint64N(r.count); index < uint64(r.maxSamples) {
+			r.samples[index] = value
+		}
+	}
+}
+
+func (r *latencyReservoir) summary() LatencySummary {
+	if r.count == 0 {
+		return LatencySummary{}
+	}
+	slices.Sort(r.samples)
+	return LatencySummary{
+		Count: r.count,
+		Min:   milliseconds(r.min),
+		P50:   milliseconds(percentile(r.samples, 0.50)),
+		P95:   milliseconds(percentile(r.samples, 0.95)),
+		P99:   milliseconds(percentile(r.samples, 0.99)),
+		Max:   milliseconds(r.max),
+	}
 }
 
 func summarizeLatencies(values []time.Duration) LatencySummary {

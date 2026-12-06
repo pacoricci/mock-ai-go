@@ -233,7 +233,7 @@ func TestToolChoicesAndErrors(t *testing.T) {
 		status int
 	}{{"mock", 0, 400}, {"mock", 257, 400}, {"missing", 32, 404}} {
 		params := textParams()
-		params.Model, params.MaxTokens = anthropic.Model(test.name), test.budget
+		params.Model, params.MaxTokens = test.name, test.budget
 		var raw *http.Response
 		_, err := client.Messages.New(ctx, params, option.WithResponseInto(&raw))
 		var apiError *anthropic.Error

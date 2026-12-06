@@ -28,8 +28,10 @@ Use `ssebench -h` for flags. An empty `metrics_url` disables diagnostics.
 
 The stderr summary shows stream counts, errors, throughput, and nearest-rank
 percentiles for opening latencies and content gaps (`n/a` without samples).
-JSON includes scenario, environment, error samples, and optional metrics. Omit
-`-output` or use `-` to write JSON to stdout.
+Content gaps retain exact samples up to 100,000 observations and use uniform
+reservoir sampling beyond that limit while keeping count, minimum, and maximum
+exact. JSON includes scenario, environment, error samples, and optional metrics.
+Omit `-output` or use `-` to write JSON to stdout.
 
 The CLI exits with 0 when the workload finishes without stream or protocol
 errors, 1 for execution or output failures, invalid results, or interruptions,

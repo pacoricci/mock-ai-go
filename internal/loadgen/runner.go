@@ -122,8 +122,8 @@ func waitForRamp(ctx context.Context, startedAt time.Time, ramp time.Duration, i
 }
 
 func runConnection(ctx context.Context, client *http.Client, scenario Scenario, body []byte, counts *counters) {
-	var contentTiming contentTiming
-	defer contentTiming.commit(counts)
+	contentTiming := contentTiming{counts: counts}
+	defer contentTiming.flush()
 
 	connectionContext := ctx
 	cancel := func() {}
@@ -382,20 +382,30 @@ func validResponseEventType(eventType string) bool {
 	}
 }
 
+const contentGapFlushBatch = 1024
+
 type contentTiming struct {
-	last time.Time
-	gaps []time.Duration
+	last   time.Time
+	gaps   []time.Duration
+	counts *counters
 }
 
 func (t *contentTiming) observe(now time.Time) {
 	if !t.last.IsZero() {
 		t.gaps = append(t.gaps, now.Sub(t.last))
+		if len(t.gaps) >= contentGapFlushBatch {
+			t.flush()
+		}
 	}
 	t.last = now
 }
 
-func (t *contentTiming) commit(counts *counters) {
-	counts.addContentGaps(t.gaps)
+func (t *contentTiming) flush() {
+	if len(t.gaps) == 0 {
+		return
+	}
+	t.counts.addContentGaps(t.gaps)
+	t.gaps = t.gaps[:0]
 }
 
 func wait(ctx context.Context, duration time.Duration) error {

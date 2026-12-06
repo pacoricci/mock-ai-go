@@ -2,7 +2,17 @@ version: "2"
 
 linters:
   enable:
+    - bodyclose
+    - durationcheck
+    - errorlint
+    - fatcontext
     - gocritic
+    - makezero
+    - mirror
+    - misspell
+    - nilerr
+    - unconvert
+    - usetesting
   settings:
     gocritic:
       enabled-checks:
