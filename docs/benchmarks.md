@@ -42,15 +42,15 @@ before `[DONE]` if they run to completion.
 
 ## Timing and metrics
 
-Default pacing is 800 ms initially, then 100 ms ± 20 ms between chunks.
+Default pacing is 1 s initially, then 34 ms ± 10 ms between chunks.
 Unspecified settings retain defaults, even with a scenario's partial
 `server_env`. Disable all three delays explicitly for unpaced tests; see
 [configuration](configuration.md#streaming). JSON responses have no added latency.
 
-At four words per chunk, expected duration is approximately
-`800 ms + (ceil(output_words / 4) - 1) × 100 ms`, before jitter and backpressure:
-about 1.5 s for 32 words or 5.7 s for 200. The default 128–512-word text range
-takes approximately 3.9–13.5 s (mean 8.7 s). Request limits cap this range;
+At two words per chunk, expected duration is approximately
+`1000 ms + (ceil(output_words / 2) - 1) × 34 ms`, before jitter and backpressure:
+about 1.5 s for 32 words or 4.4 s for 200. The default 128–1024-word text range
+takes approximately 3.1–18.4 s (mean 10.8 s). Request limits cap this range;
 disable text-length sampling when a benchmark needs exact output sizes.
 Words are not tokenizer tokens.
 This profile does not model prompt processing, reasoning, queuing, or bursts.
@@ -67,7 +67,7 @@ scrapes.
 ## Reference capacity measurement
 
 One local campaign on October 8, 2026 measured streaming capacity with the
-default timing profile: 800 ms initial delay, four words per chunk, and 100 ms
+previous default timing profile of 800 ms initial delay, four words per chunk, and 100 ms
 ± 20 ms gaps. Server and `ssebench` ran as separate processes on one Apple M4
 (10 cores, 16 GiB, macOS 26.4, Go 1.27.1, low-power mode on) over loopback
 HTTP/1.1, with a fresh server per run. The build was 6822cf0 plus uncommitted

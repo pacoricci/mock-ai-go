@@ -5,8 +5,8 @@ info:
     Synthetic text, embeddings, function calling, and structured decisions
     through OpenAI-compatible APIs, Anthropic Messages, and OpenRouter
     Decisions / System One endpoints.
-    SSE defaults to an 800 ms initial delay and 100 ms between content chunks with
-    uniform jitter of plus or minus 20 ms. Configure SSE_INITIAL_DELAY, SSE_DELAY,
+    SSE defaults to a one-second initial delay and 34 ms between two-word chunks with
+    uniform jitter of plus or minus 10 ms. Configure SSE_INITIAL_DELAY, SSE_DELAY,
     and SSE_DELAY_JITTER on the server; set all three to 0s to disable pacing.
     Non-streaming JSON responses do not simulate generation latency.
   version: 1.8.0
@@ -100,7 +100,7 @@ paths:
         Requires exactly one anthropic-version header with value 2023-06-01.
         Nonempty beta headers and unknown JSON fields are rejected.
         API keys are ignored. The UTF-8 JSON body limit is 1 MiB.
-        Text samples 128–512 simulated words by default, capped by max_tokens.
+        Text samples 128–1024 simulated words by default, capped by max_tokens.
         It stops with end_turn below that limit, or max_tokens when the limit is reached.
         Length bounds are configurable; setting both to zero restores fixed sizes.
         Tools stop with tool_use. Insufficient tool budgets return 400 before SSE;
@@ -159,7 +159,7 @@ paths:
     post:
       summary: Create a chat completion or deterministic function call
       description: |
-        Plain text samples 128–512 words by default, capped by the request token limit.
+        Plain text samples 128–1024 words by default, capped by the request token limit.
         The JSON body limit is 1 MiB, including whitespace.
         An explicit seed reproduces length and content across JSON and SSE; without
         a seed, repeated generations may differ. Length bounds are configurable,
@@ -222,7 +222,7 @@ paths:
       summary: Create a text response or deterministic function call
       description: |
         Implements the synchronous JSON and SSE text and function-tool subset of Open Responses.
-        Plain text samples 128–512 words by default, capped by max_output_tokens.
+        Plain text samples 128–1024 words by default, capped by max_output_tokens.
         The JSON body limit is 1 MiB, including whitespace.
         JSON and SSE share sampling rules, but separate requests may differ.
         Length bounds are configurable; setting both to zero restores fixed sizes.

@@ -31,7 +31,7 @@ tools, model, and budget; message IDs and timing are independent.
 
 ## Text and tools
 
-Text samples 128–512 mock words by default, capped by `max_tokens`. Limits below
+Text samples 128–1024 mock words by default, capped by `max_tokens`. Limits below
 128 produce exactly that many words. It ends with `end_turn` when output is
 shorter than the limit, or `max_tokens` when the limit is reached.
 Stop sequences, refusals, and reasoning are not simulated.

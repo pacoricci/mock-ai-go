@@ -21,11 +21,11 @@ const (
 	defaultCompletionTokens     = 32
 	defaultMaxCompletionTokens  = 4096
 	defaultMinTextTokens        = 128
-	defaultMaxTextTokens        = 512
-	defaultStreamTokensPerChunk = 4
-	defaultStreamDelay          = 100 * time.Millisecond
-	defaultStreamDelayJitter    = 20 * time.Millisecond
-	defaultStreamInitialDelay   = 800 * time.Millisecond
+	defaultMaxTextTokens        = 1024
+	defaultStreamTokensPerChunk = 2
+	defaultStreamDelay          = 34 * time.Millisecond
+	defaultStreamDelayJitter    = 10 * time.Millisecond
+	defaultStreamInitialDelay   = time.Second
 	defaultResponseStoreTTL     = time.Hour
 	defaultResponseStoreEntries = 10_000
 	defaultResponseStoreBytes   = 64 << 20

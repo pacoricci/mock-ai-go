@@ -14,11 +14,11 @@
 | `DEFAULT_COMPLETION_TOKENS` | `32` | Budget when a request omits its output-token limit, for structured output or plain text with length sampling disabled. |
 | `MAX_COMPLETION_TOKENS` | `4096` | Maximum generated words per request. |
 | `TEXT_MIN_TOKENS` | `128` | Minimum sampled plain-text word count, capped by the request's output-token limit. |
-| `TEXT_MAX_TOKENS` | `512` | Maximum sampled plain-text word count. |
-| `SSE_TOKENS_PER_CHUNK` | `4` | Generated words in each SSE text delta. |
-| `SSE_DELAY` | `100ms` | Base delay between SSE content chunks. |
-| `SSE_DELAY_JITTER` | `20ms` | Uniform jitter applied to each content gap; negative results are clamped to zero. |
-| `SSE_INITIAL_DELAY` | `800ms` | Delay before response headers and the first SSE event. |
+| `TEXT_MAX_TOKENS` | `1024` | Maximum sampled plain-text word count. |
+| `SSE_TOKENS_PER_CHUNK` | `2` | Generated words in each SSE text delta. |
+| `SSE_DELAY` | `34ms` | Base delay between SSE content chunks. |
+| `SSE_DELAY_JITTER` | `10ms` | Uniform jitter applied to each content gap; negative results are clamped to zero. |
+| `SSE_INITIAL_DELAY` | `1000ms` | Delay before response headers and the first SSE event. |
 | `RESPONSE_STORE_TTL` | `1h` | Absolute lifetime of a stored terminal Response; reads do not renew it. |
 | `RESPONSE_STORE_MAX_ENTRIES` | `10000` | Maximum number of process-local Response snapshots. |
 | `RESPONSE_STORE_MAX_BYTES` | `67108864` | Maximum logical bytes across process-local Response snapshots. |
@@ -28,7 +28,7 @@ Response-store settings must be positive and well formed or startup fails.
 ## Text length
 
 Plain text samples a uniform word count from the inclusive range
-`TEXT_MIN_TOKENS`–`TEXT_MAX_TOKENS`, by default 128–512 words (mean 320).
+`TEXT_MIN_TOKENS`–`TEXT_MAX_TOKENS`, by default 128–1024 words (mean 576).
 Request limits (`max_completion_tokens`, its legacy alias `max_tokens`, or
 Responses `max_output_tokens`) cap the upper bound. A limit below the configured
 minimum produces exactly that many words. Anthropic requires `max_tokens` and
@@ -49,7 +49,7 @@ keep their existing budget and deterministic generation semantics.
 
 ## Streaming
 
-Defaults give an 800 ms initial wait and 80–120 ms content gaps. Timing is
+Defaults give a one-second initial wait and 24–44 ms content gaps. Timing is
 independent of content and decorrelated across concurrent streams. For fixed gaps,
 set jitter and initial delay to `0s`. To disable pacing:
 

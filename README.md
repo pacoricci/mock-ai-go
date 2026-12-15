@@ -8,7 +8,7 @@ the Go standard library.
 Supports seeded reproducible text, JSON and SSE, function calling, structured
 output, and configurable streaming delays. Content and usage are synthetic;
 embeddings carry no semantic similarity, and functions are never executed.
-Plain text defaults to a variable 128–512 words, capped by request limits;
+Plain text defaults to a variable 128–1024 words, capped by request limits;
 see [configuration](docs/configuration.md#text-length) to adjust or disable sampling.
 
 ## Quick start
